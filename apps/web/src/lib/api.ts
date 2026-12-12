@@ -1,6 +1,4 @@
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL;
-
 export interface HealthResponse {
   status: string;
   service: string;
@@ -8,11 +6,9 @@ export interface HealthResponse {
 }
 
 export async function getApiHealth(): Promise<HealthResponse> {
-  if (!API_BASE_URL) {
-    throw new Error("API URL is not configured.");
-  }
-
-  const response = await fetch(`${API_BASE_URL}/health`, {
+  // Same-origin BFF proxy (see app/api/health/route.ts). Calling the
+  // backend directly from the browser is blocked by the CSP.
+  const response = await fetch("/api/health", {
     cache: "no-store",
   });
 

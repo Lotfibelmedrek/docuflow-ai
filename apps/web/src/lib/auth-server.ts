@@ -27,6 +27,13 @@ type ForwardAuthOptions = {
 export function isSameOriginRequest(request: NextRequest): boolean {
   const origin = request.headers.get("origin");
 
+  if (!origin) {
+    // Browsers omit Origin on same-origin GET/HEAD fetches. Those safe
+    // methods never mutate state, so a missing header is fine;
+    // state-changing methods still require an exact origin match.
+    return request.method === "GET" || request.method === "HEAD";
+  }
+
   return origin === request.nextUrl.origin;
 }
 
