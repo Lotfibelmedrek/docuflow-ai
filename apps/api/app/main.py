@@ -1,5 +1,6 @@
 
 from contextlib import asynccontextmanager
+from urllib.request import Request, urlopen
 
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -117,3 +118,50 @@ async def database_health_check():
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database connection failed",
         ) from exc
+
+
+def _google_gsi_reachable() -> bool:
+    """Check that this host can reach Google's token signing keys.
+
+    These are the keys `google-auth` downloads to verify every ID
+    token, so this probe reflects the real dependency of the login
+    endpoint (accounts.google.com rejects non-browser user agents).
+    """
+
+    request = Request(
+        "https://www.googleapis.com/oauth2/v3/certs",
+        headers={
+            "User-Agent": "DocuFlow-AI/0.2 (+diagnostics)",
+        },
+    )
+
+    try:
+        with urlopen(request, timeout=5) as response:
+            return 200 <= response.status < 400
+    except Exception:
+        return False
+
+
+@app.get("/health/google")
+async def google_health_check():
+    """Non-secret diagnostics for the Google Sign-In setup.
+
+    The client ID is public (it is shipped to every browser) and the
+    origins below are already part of the CORS configuration. No
+    credential or secret is exposed here.
+    """
+
+    return {
+        "google_client_id": settings.google_client_id,
+        "frontend_url": settings.frontend_url,
+        "cors_origins": [
+            origin.strip()
+            for origin in settings.cors_origins.split(",")
+            if origin.strip()
+        ],
+        "gsi_reachable": await run_in_threadpool(
+            _google_gsi_reachable
+        ),
+        "smtp_configured": bool(settings.smtp_host),
+        "require_email_verification": settings.require_email_verification,
+    }
