@@ -1,0 +1,256 @@
+import asyncio
+import io
+import threading
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
+
+from app.core.config import settings
+from app.core.database import AsyncSessionLocal
+from app.models.document import Document
+from app.services.audit_service import record_audit_event
+from app.services.storage_service import get_s3_client
+
+# Cap stored text so a pathological file cannot bloat the database.
+MAX_EXTRACTED_CHARS = 200_000
+# OCR-render at most this many pages; native text is always extracted.
+MAX_OCR_PAGES = 50
+PDF_OCR_DPI = 200
+# Below this many characters a page is treated as scanned (no real text
+# layer) and routed to OCR instead.
+MIN_NATIVE_TEXT_PER_PAGE = 40
+
+
+@dataclass
+class ExtractionResult:
+    text: str
+    page_count: int
+    # "native" | "ocr" | "mixed"
+    method: str
+
+
+_ocr_engine = None
+_ocr_lock = threading.Lock()
+
+
+def _get_ocr_engine():
+    """Lazily build the RapidOCR engine once per process."""
+    global _ocr_engine
+
+    if _ocr_engine is None:
+        with _ocr_lock:
+            if _ocr_engine is None:
+                from rapidocr_onnxruntime import RapidOCR
+
+                _ocr_engine = RapidOCR()
+
+    return _ocr_engine
+
+
+def _ocr_numpy_image(image) -> str:
+    result, _elapse = _get_ocr_engine()(image)
+
+    if not result:
+        return ""
+
+    def sort_key(item):
+        box = item[0]
+        top = min(point[1] for point in box)
+        left = min(point[0] for point in box)
+        return (round(top / 12), left)
+
+    return " ".join(item[1] for item in sorted(result, key=sort_key)).strip()
+
+
+def extract_image_text(content: bytes) -> str:
+    """Run OCR over raw JPEG/PNG bytes and return the recognized text."""
+
+    import numpy as np
+    from PIL import Image
+
+    with Image.open(io.BytesIO(content)) as image:
+        array = np.array(image.convert("RGB"))
+
+    return _ocr_numpy_image(array)
+
+
+def extract_pdf_text(content: bytes) -> ExtractionResult:
+    """Extract PDF text natively, falling back to OCR per scanned page."""
+
+    import pymupdf
+
+    parts: list[str] = []
+    used_native = False
+    used_ocr = False
+
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        page_count = doc.page_count
+
+        for index in range(page_count):
+            page = doc[index]
+            native_text = page.get_text().strip()
+
+            if len(native_text) >= MIN_NATIVE_TEXT_PER_PAGE:
+                parts.append(native_text)
+                used_native = True
+            elif index < MAX_OCR_PAGES:
+                rendered = page.get_pixmap(dpi=PDF_OCR_DPI).tobytes("png")
+                parts.append(extract_image_text(rendered))
+                used_ocr = True
+            else:
+                parts.append(native_text)
+
+    if used_native and used_ocr:
+        method = "mixed"
+    elif used_ocr:
+        method = "ocr"
+    else:
+        method = "native"
+
+    text = "\n\n".join(part for part in parts if part)
+
+    return ExtractionResult(
+        text=text[:MAX_EXTRACTED_CHARS],
+        page_count=page_count,
+        method=method,
+    )
+
+
+def extract_document_text(content: bytes, content_type: str) -> ExtractionResult:
+    """Dispatching extraction used by the background worker."""
+
+    normalized = (content_type or "").lower()
+
+    if normalized == "application/pdf":
+        return extract_pdf_text(content)
+
+    if normalized in {"image/jpeg", "image/png"}:
+        return ExtractionResult(
+            text=extract_image_text(content)[:MAX_EXTRACTED_CHARS],
+            page_count=1,
+            method="ocr",
+        )
+
+    raise ValueError(f"Unsupported content type: {content_type!r}")
+
+
+def _download_document_bytes(storage_key: str) -> bytes:
+    client = get_s3_client()
+
+    response = client.get_object(
+        Bucket=settings.s3_bucket_name,
+        Key=storage_key,
+    )
+
+    return response["Body"].read()
+
+
+async def process_document(document_id: uuid.UUID) -> None:
+    """Extract a document's text and move it uploaded -> processed/failed."""
+
+    async with AsyncSessionLocal() as db:
+        document = await db.get(Document, document_id)
+
+        if document is None:
+            return
+
+        document.status = "processing"
+        document.processing_error = None
+        await db.commit()
+
+        storage_key = document.storage_key
+        content_type = document.content_type
+        organization_id = document.organization_id
+        uploaded_by = document.uploaded_by
+
+    try:
+        content = await run_in_threadpool(
+            _download_document_bytes,
+            storage_key,
+        )
+        result = await run_in_threadpool(
+            extract_document_text,
+            content,
+            content_type,
+        )
+    except Exception as exc:
+        error_message = f"{type(exc).__name__}: {exc}"[:1000]
+
+        async with AsyncSessionLocal() as db:
+            document = await db.get(Document, document_id)
+
+            if document is None:
+                return
+
+            document.status = "failed"
+            document.processing_error = error_message
+            document.extraction_method = None
+            document.processed_at = datetime.now(timezone.utc)
+
+            await record_audit_event(
+                db,
+                "document.processing_failed",
+                actor_user_id=uploaded_by,
+                organization_id=organization_id,
+                metadata={
+                    "document_id": str(document_id),
+                    "error": error_message,
+                },
+            )
+            await db.commit()
+
+        return
+
+    async with AsyncSessionLocal() as db:
+        document = await db.get(Document, document_id)
+
+        if document is None:
+            return
+
+        document.status = "processed"
+        document.extracted_text = result.text
+        document.page_count = result.page_count
+        document.word_count = len(result.text.split())
+        document.extraction_method = result.method
+        document.processing_error = None
+        document.processed_at = datetime.now(timezone.utc)
+
+        await record_audit_event(
+            db,
+            "document.processed",
+            actor_user_id=uploaded_by,
+            organization_id=organization_id,
+            metadata={
+                "document_id": str(document_id),
+                "page_count": result.page_count,
+                "word_count": document.word_count,
+                "method": result.method,
+            },
+        )
+        await db.commit()
+
+
+async def schedule_pending_documents(limit: int = 100) -> int:
+    """Reschedule documents left behind by a previous process.
+
+    ``uploaded`` documents were never picked up and ``processing`` ones
+    were interrupted mid-flight (single-process server), so both are
+    safe to re-run at startup.
+    """
+
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(Document.id)
+            .where(Document.status.in_(["uploaded", "processing"]))
+            .order_by(Document.created_at)
+            .limit(limit)
+        )
+        document_ids = result.scalars().all()
+
+    for document_id in document_ids:
+        asyncio.create_task(process_document(document_id))
+
+    return len(document_ids)

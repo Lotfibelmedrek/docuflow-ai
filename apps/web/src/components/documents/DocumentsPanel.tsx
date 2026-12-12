@@ -15,8 +15,10 @@ import {
   CheckCircle2,
   Clock3,
   Download,
+  Eye,
   FileText,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
 } from "lucide-react";
@@ -24,7 +26,9 @@ import {
 import {
   deleteDocument,
   documentDownloadUrl,
+  getDocumentText,
   listDocuments,
+  reprocessDocument,
   uploadDocument,
   type ApiDocument,
   type DocumentRecordStatus,
@@ -37,6 +41,13 @@ type DocumentsPanelProps = {
   canDelete?: boolean;
   compact?: boolean;
   onViewAll?: () => void;
+};
+
+type TextViewerState = {
+  filename: string;
+  text: string;
+  loading: boolean;
+  error: string;
 };
 
 const ACCEPTED_TYPES = [
@@ -116,32 +127,61 @@ export default function DocumentsPanel({
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [textViewer, setTextViewer] = useState<TextViewerState | null>(
+    null,
+  );
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const loadDocuments = useCallback(async () => {
-    if (!organizationId) {
-      return;
-    }
+  const loadDocuments = useCallback(
+    async (silent = false) => {
+      if (!organizationId) {
+        return;
+      }
 
-    setLoading(true);
-    setError("");
+      if (!silent) {
+        setLoading(true);
+        setError("");
+      }
 
-    const result = await listDocuments(organizationId);
+      const result = await listDocuments(organizationId);
 
-    if (result.status === 200 && result.data) {
-      setDocuments(result.data.documents ?? []);
-    } else {
-      setError("Unable to load documents for this workspace.");
-    }
+      if (result.status === 200 && result.data) {
+        setDocuments(result.data.documents ?? []);
+      } else if (!silent) {
+        setError("Unable to load documents for this workspace.");
+      }
 
-    setLoading(false);
-  }, [organizationId]);
+      if (!silent) {
+        setLoading(false);
+      }
+    },
+    [organizationId],
+  );
 
   useEffect(() => {
     // Documents are reloaded whenever the active workspace changes.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadDocuments();
   }, [loadDocuments]);
+
+  const hasPendingDocuments = documents.some(
+    (document) =>
+      document.status === "uploaded" || document.status === "processing",
+  );
+
+  useEffect(() => {
+    if (!hasPendingDocuments) {
+      return;
+    }
+
+    // Extraction runs server-side in the background: silently refresh
+    // the list until every document reaches a final state.
+    const timer = setInterval(() => {
+      void loadDocuments(true);
+    }, 4000);
+
+    return () => clearInterval(timer);
+  }, [hasPendingDocuments, loadDocuments]);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -219,6 +259,48 @@ export default function DocumentsPanel({
     }
   }
 
+  async function handleViewText(document: ApiDocument) {
+    setTextViewer({
+      filename: document.filename,
+      text: "",
+      loading: true,
+      error: "",
+    });
+
+    const result = await getDocumentText(organizationId, document.id);
+
+    if (result.status === 200 && result.data) {
+      setTextViewer({
+        filename: document.filename,
+        text: result.data.text,
+        loading: false,
+        error: "",
+      });
+    } else {
+      setTextViewer({
+        filename: document.filename,
+        text: "",
+        loading: false,
+        error: "Unable to load the extracted text.",
+      });
+    }
+  }
+
+  async function handleReprocess(document: ApiDocument) {
+    setBusyId(document.id);
+    setUploadError("");
+
+    const result = await reprocessDocument(organizationId, document.id);
+
+    setBusyId(null);
+
+    if (result.status >= 200 && result.status < 300) {
+      await loadDocuments();
+    } else {
+      setUploadError("Unable to restart processing for this document.");
+    }
+  }
+
   return (
     <div className="panel documents-panel">
       <div className="panel-header">
@@ -292,7 +374,7 @@ export default function DocumentsPanel({
               <th>DATE</th>
               <th>STATUS</th>
               <th>SIZE</th>
-              {canDelete ? <th></th> : null}
+              <th></th>
             </tr>
           </thead>
 
@@ -300,7 +382,7 @@ export default function DocumentsPanel({
             {loading ? (
               <tr>
                 <td
-                  colSpan={canDelete ? 5 : 4}
+                  colSpan={5}
                   className="empty-state"
                 >
                   Loading documents...
@@ -309,7 +391,7 @@ export default function DocumentsPanel({
             ) : error ? (
               <tr>
                 <td
-                  colSpan={canDelete ? 5 : 4}
+                  colSpan={5}
                   className="empty-state"
                 >
                   {error}
@@ -318,7 +400,7 @@ export default function DocumentsPanel({
             ) : visible.length === 0 ? (
               <tr>
                 <td
-                  colSpan={canDelete ? 5 : 4}
+                  colSpan={5}
                   className="empty-state"
                 >
                   {documents.length === 0
@@ -346,6 +428,18 @@ export default function DocumentsPanel({
                           <span>
                             {document.content_type}
                           </span>
+                          {document.page_count ? (
+                            <span>
+                              {document.page_count} page
+                              {document.page_count === 1 ? "" : "s"} ·{" "}
+                              {document.word_count ?? 0} words
+                              {document.extraction_method === "ocr"
+                                ? " · OCR"
+                                : document.extraction_method === "mixed"
+                                  ? " · partial OCR"
+                                  : ""}
+                            </span>
+                          ) : null}
                         </div>
                       </div>
                     </td>
@@ -367,21 +461,49 @@ export default function DocumentsPanel({
                       {formatBytes(document.file_size)}
                     </td>
 
-                    {canDelete ? (
-                      <td>
-                        <div className="flex items-center gap-1">
-                          <a
-                            className="row-menu"
-                            href={documentDownloadUrl(
-                              organizationId,
-                              document.id,
-                            )}
-                            aria-label={`Download ${document.filename}`}
-                            title="Download"
-                          >
-                            <Download size={17} />
-                          </a>
+                    <td>
+                      <div className="flex items-center gap-1">
+                        <a
+                          className="row-menu"
+                          href={documentDownloadUrl(
+                            organizationId,
+                            document.id,
+                          )}
+                          aria-label={`Download ${document.filename}`}
+                          title="Download"
+                        >
+                          <Download size={17} />
+                        </a>
 
+                        {document.status === "processed" ? (
+                          <button
+                            type="button"
+                            className="row-menu"
+                            aria-label={`View text of ${document.filename}`}
+                            title="View extracted text"
+                            onClick={() => void handleViewText(document)}
+                          >
+                            <Eye size={17} />
+                          </button>
+                        ) : null}
+
+                        {document.status === "failed" ? (
+                          <button
+                            type="button"
+                            className="row-menu"
+                            aria-label={`Retry processing ${document.filename}`}
+                            title={
+                              document.processing_error ??
+                              "Retry processing"
+                            }
+                            disabled={busyId === document.id}
+                            onClick={() => void handleReprocess(document)}
+                          >
+                            <RotateCcw size={17} />
+                          </button>
+                        ) : null}
+
+                        {canDelete ? (
                           <button
                             type="button"
                             className="row-menu"
@@ -394,9 +516,9 @@ export default function DocumentsPanel({
                           >
                             <Trash2 size={17} />
                           </button>
-                        </div>
-                      </td>
-                    ) : null}
+                        ) : null}
+                      </div>
+                    </td>
                   </tr>
                 );
               })
@@ -409,6 +531,34 @@ export default function DocumentsPanel({
         Showing {visible.length} of {documents.length} document
         {documents.length === 1 ? "" : "s"}
       </div>
+
+      {textViewer ? (
+        <div className="document-text-viewer">
+          <div className="document-text-viewer-header">
+            <strong>{textViewer.filename}</strong>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => setTextViewer(null)}
+            >
+              Close
+            </button>
+          </div>
+
+          {textViewer.loading ? (
+            <p>Loading extracted text...</p>
+          ) : textViewer.error ? (
+            <p className="document-text-viewer-error">
+              {textViewer.error}
+            </p>
+          ) : (
+            <pre>
+              {textViewer.text ||
+                "No text could be extracted from this document."}
+            </pre>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

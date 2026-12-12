@@ -12,7 +12,22 @@ export type ApiDocument = {
   content_type: string;
   file_size: number;
   status: DocumentRecordStatus;
+  page_count: number | null;
+  word_count: number | null;
+  extraction_method: string | null;
+  text_preview: string | null;
+  processing_error: string | null;
+  processed_at: string | null;
   created_at: string;
+};
+
+export type DocumentTextResponse = {
+  id: string;
+  status: DocumentRecordStatus;
+  page_count: number | null;
+  word_count: number | null;
+  extraction_method: string | null;
+  text: string;
 };
 
 export type DocumentListResponse = {
@@ -117,4 +132,42 @@ export function documentDownloadUrl(
   return `/api/documents/${documentId}/download?organization_id=${encodeURIComponent(
     organizationId,
   )}`;
+}
+
+export async function getDocumentText(
+  organizationId: string,
+  documentId: string,
+): Promise<{
+  status: number;
+  data: DocumentTextResponse | null;
+}> {
+  return requestJson<DocumentTextResponse>(
+    `/api/documents/${documentId}/text?organization_id=${encodeURIComponent(
+      organizationId,
+    )}`,
+  );
+}
+
+export async function reprocessDocument(
+  organizationId: string,
+  documentId: string,
+): Promise<DocumentActionResult> {
+  const result = await requestJson<{
+    message?: string;
+    detail?: unknown;
+  }>(
+    `/api/documents/${documentId}/reprocess?organization_id=${encodeURIComponent(
+      organizationId,
+    )}`,
+    { method: "POST" },
+  );
+
+  return {
+    status: result.status,
+    message: result.data?.message,
+    detail:
+      typeof result.data?.detail === "string"
+        ? result.data.detail
+        : undefined,
+  };
 }

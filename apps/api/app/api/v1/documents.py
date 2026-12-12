@@ -4,6 +4,7 @@ from pathlib import PurePosixPath
 
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     File,
     Form,
@@ -29,6 +30,7 @@ from app.core.permissions import (
 )
 from app.models.document import Document
 from app.models.user import User
+from app.services.document_processing import process_document
 from app.services.storage_service import get_s3_client
 
 
@@ -78,6 +80,20 @@ def serialize_document(document: Document) -> dict:
         "content_type": document.content_type,
         "file_size": document.file_size,
         "status": document.status,
+        "page_count": document.page_count,
+        "word_count": document.word_count,
+        "extraction_method": document.extraction_method,
+        "text_preview": (
+            document.extracted_text[:300]
+            if document.extracted_text
+            else None
+        ),
+        "processing_error": document.processing_error,
+        "processed_at": (
+            document.processed_at.isoformat()
+            if document.processed_at
+            else None
+        ),
         "created_at": document.created_at.isoformat(),
     }
 
@@ -97,6 +113,7 @@ def validate_file_signature(content: bytes, content_type: str) -> bool:
 
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
 async def upload_document(
+    background_tasks: BackgroundTasks,
     organization_id: uuid.UUID = Form(...),
     file: UploadFile = File(...),
     user: User = Depends(get_current_user),
@@ -186,6 +203,8 @@ async def upload_document(
         await db.commit()
         await db.refresh(document)
 
+        background_tasks.add_task(process_document, document.id)
+
         return serialize_document(document)
 
     except Exception as exc:
@@ -239,6 +258,60 @@ async def get_document(
     document = await get_organization_document(
         document_id, organization_id, user, db
     )
+
+    return serialize_document(document)
+
+
+@router.get("/{document_id}/text")
+async def get_document_text(
+    document_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    document = await get_organization_document(
+        document_id, organization_id, user, db
+    )
+
+    return {
+        "id": str(document.id),
+        "status": document.status,
+        "page_count": document.page_count,
+        "word_count": document.word_count,
+        "extraction_method": document.extraction_method,
+        "text": document.extracted_text or "",
+    }
+
+
+@router.post(
+    "/{document_id}/reprocess",
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def reprocess_document(
+    document_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    membership = await get_membership(organization_id, user, db)
+
+    require_membership_role(
+        membership,
+        UPLOAD_DOCUMENT_ROLES,
+        "reprocess documents",
+    )
+
+    document = await get_organization_document(
+        document_id, organization_id, user, db
+    )
+
+    document.status = "uploaded"
+    document.processing_error = None
+    await db.commit()
+    await db.refresh(document)
+
+    background_tasks.add_task(process_document, document.id)
 
     return serialize_document(document)
 

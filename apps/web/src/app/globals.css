@@ -1539,3 +1539,37 @@ td {
     transform: rotate(360deg);
   }
 }
+
+.document-text-viewer {
+  border-top: 1px solid #e4eaf7;
+  padding: 16px 20px;
+}
+
+.document-text-viewer-header {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.document-text-viewer pre {
+  background: #f8fafc;
+  border: 1px solid #e4eaf7;
+  border-radius: 10px;
+  color: #334155;
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 14px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.document-text-viewer-error {
+  color: #dc6262;
+  font-size: 14px;
+  margin: 0;
+}

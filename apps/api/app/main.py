@@ -13,6 +13,7 @@ from app.api.v1.documents import router as documents_router
 from app.api.v1.organizations import router as organizations_router
 from app.core.config import settings
 from app.core.database import engine
+from app.services.document_processing import schedule_pending_documents
 from app.services.storage_service import ensure_bucket_exists
 
 
@@ -22,6 +23,14 @@ async def lifespan(app: FastAPI):
     # A storage outage must not prevent the API from starting.
     try:
         await run_in_threadpool(ensure_bucket_exists)
+    except Exception:
+        pass
+
+    # Resume document extraction for files uploaded before a restart
+    # (or interrupted while processing). Failures here must not block
+    # startup either; affected documents can be reprocessed manually.
+    try:
+        await schedule_pending_documents()
     except Exception:
         pass
 
