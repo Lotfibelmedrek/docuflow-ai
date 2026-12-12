@@ -34,6 +34,43 @@ Authorize the exact frontend origins in Google Cloud Console
 the production domain. Without this, Google Identity returns an origin error
 before the API is called.
 
+Symptoms of a missing origin (browser console, on the sign-in page):
+
+```
+[GSI_LOGGER]: The given origin is not allowed for the given client ID.
+```
+
+Add every origin the app is opened from, without a path or trailing slash
+(`http://localhost:3000`, `http://127.0.0.1:3000`, the production domain).
+While the OAuth consent screen is in **Testing**, only listed test users can
+sign in.
+
+The app's Content Security Policy (`apps/web/src/proxy.ts`) already allows
+`https://accounts.google.com` and `https://*.gstatic.com` for `script-src` and
+`frame-src`. If the Google button does not appear at all, check the browser
+console for a CSP violation first.
+
+## Email delivery in development
+
+`compose.yaml` ships a [Mailpit](https://mailpit.axllent.org/) container that
+catches every outgoing email:
+
+```bash
+docker compose up -d mailpit
+```
+
+```dotenv
+SMTP_HOST=127.0.0.1
+SMTP_PORT=1025
+SMTP_FROM_EMAIL=no-reply@docuflow.ai
+SMTP_USE_TLS=false
+```
+
+Open <http://localhost:8025> to read verification and password-reset emails and
+follow their links. Without SMTP configured, the API only logs the message body
+(with the link) to the backend console, so the login stays blocked by email
+verification.
+
 ## Audit log
 
 Security-relevant events are stored in `audit_events` (`event_type`,

@@ -54,6 +54,19 @@ services:
     volumes:
       - minio_data:/data
 
+  # Development mail catcher: the API delivers verification and
+  # password-reset emails here instead of a real SMTP provider.
+  # Web inbox: http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:v1.35.0
+    container_name: docuflow-mailpit
+    restart: unless-stopped
+    environment:
+      MP_MAX_MESSAGES: 1000
+    ports:
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+
 volumes:
   postgres_data:
   redis_data:

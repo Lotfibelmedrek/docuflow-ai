@@ -3,17 +3,23 @@ import { NextResponse, type NextRequest } from "next/server";
 const isDev = process.env.NODE_ENV === "development";
 
 function contentSecurityPolicy(): string {
+  // Google Identity Services loads its widget script from
+  // accounts.google.com and pulls assets from *.gstatic.com. Both must
+  // be allowed here, otherwise the Google button never renders.
+  const googleScriptSrc =
+    "https://accounts.google.com https://*.gstatic.com";
+
   const scriptSrc = isDev
-    ? "'self' 'unsafe-inline' 'unsafe-eval'"
-    : "'self' 'unsafe-inline'";
+    ? `'self' 'unsafe-inline' 'unsafe-eval' ${googleScriptSrc}`
+    : `'self' 'unsafe-inline' ${googleScriptSrc}`;
 
   return [
     "default-src 'self'",
     `script-src ${scriptSrc}`,
-    "style-src 'self' 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline' https://accounts.google.com",
     "img-src 'self' data: blob: https://*.google.com https://*.gstatic.com",
     "font-src 'self' data:",
-    "connect-src 'self' https://accounts.google.com https://*.google.com wss://accounts.google.com",
+    "connect-src 'self' https://accounts.google.com https://*.google.com https://*.gstatic.com wss://accounts.google.com",
     "frame-src https://accounts.google.com https://*.google.com",
     "frame-ancestors 'self'",
     "base-uri 'self'",
