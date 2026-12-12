@@ -31,6 +31,7 @@ import {
 
 import ApiStatus from "@/components/ApiStatus";
 import DocumentsPanel from "@/components/documents/DocumentsPanel";
+import ProcessingPanel from "@/components/documents/ProcessingPanel";
 import SettingsPanel from "@/components/settings/SettingsPanel";
 import {
   getDocumentStats,
@@ -1163,6 +1164,131 @@ export default function DashboardPage() {
 
         ) : activeSection === "Settings" ? (
           <SettingsPanel />
+        ) : activeSection === "Processing" ? (
+
+          /* =================================
+             PROCESSING QUEUE
+          ================================= */
+
+          <div className="page-content">
+
+            <div className="welcome-row">
+
+              <div>
+
+                <div className="eyebrow">
+                  <span className="eyebrow-dot" />
+                  WORKSPACE PROCESSING
+                </div>
+
+                <h1>Processing</h1>
+
+                <p className="page-description">
+                  Background text extraction queue for{" "}
+                  {workspaceName}. Failed documents can be
+                  retried from here.
+                </p>
+
+              </div>
+
+            </div>
+
+            <section className="stats-grid">
+
+              <div className="stat-card">
+                <div className="stat-top">
+                  <span>In queue</span>
+                  <div className="stat-icon blue">
+                    <Clock3 size={19} />
+                  </div>
+                </div>
+                <div className="stat-value">
+                  {documentStats
+                    ? formatCount(
+                        documentStats.by_status.uploaded +
+                          documentStats.by_status.processing,
+                      )
+                    : "—"}
+                </div>
+                <div className="stat-footer">
+                  <span className="trend-neutral">Oldest first</span>
+                  <span>queue order</span>
+                </div>
+              </div>
+
+              <div className="stat-card">
+                <div className="stat-top">
+                  <span>Processing now</span>
+                  <div className="stat-icon purple">
+                    <Workflow size={19} />
+                  </div>
+                </div>
+                <div className="stat-value">
+                  {documentStats
+                    ? formatCount(
+                        documentStats.by_status.processing,
+                      )
+                    : "—"}
+                </div>
+                <div className="stat-footer">
+                  <span className="trend-neutral">
+                    Background
+                  </span>
+                  <span>extraction running</span>
+                </div>
+              </div>
+
+              <div className="stat-card">
+                <div className="stat-top">
+                  <span>Needs attention</span>
+                  <div className="stat-icon orange">
+                    <AlertCircle size={19} />
+                  </div>
+                </div>
+                <div className="stat-value">
+                  {documentStats
+                    ? formatCount(documentStats.by_status.failed)
+                    : "—"}
+                </div>
+                <div className="stat-footer">
+                  <span className="trend-neutral">Retry</span>
+                  <span>available below</span>
+                </div>
+              </div>
+
+              <div className="stat-card">
+                <div className="stat-top">
+                  <span>Completed</span>
+                  <div className="stat-icon green">
+                    <CheckCircle2 size={19} />
+                  </div>
+                </div>
+                <div className="stat-value">
+                  {documentStats
+                    ? formatCount(
+                        documentStats.by_status.processed,
+                      )
+                    : "—"}
+                </div>
+                <div className="stat-footer">
+                  <span className="trend-positive">
+                    {documentStats
+                      ? `${documentStats.processed_percentage.toFixed(1)}%`
+                      : "—"}
+                  </span>
+                  <span>of all documents</span>
+                </div>
+              </div>
+
+            </section>
+
+            <ProcessingPanel
+              organizationId={activeWorkspace?.id ?? ""}
+              canManage={canManageDocuments}
+            />
+
+          </div>
+
         ) : activeSection === "Analytics" ? (
 
           /* =================================
