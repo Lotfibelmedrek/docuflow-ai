@@ -45,6 +45,23 @@ Add every origin the app is opened from, without a path or trailing slash
 While the OAuth consent screen is in **Testing**, only listed test users can
 sign in.
 
+Opening `https://accounts.google.com/gsi/transform` manually shows
+`405 Method Not Allowed`: that URL is an internal endpoint of the Google
+widget (it only accepts background POSTs), never a page to visit. Pop-up tabs
+pointing there are a side effect of a rejected origin.
+
+### Existing password accounts
+
+Google login never silently takes over a password account. When the Google
+email already exists in DocuFlow, the API answers `409` and the user must:
+
+1. sign in with the existing password,
+2. open **Settings → Sign-in & security**,
+3. use **Link Google** (`POST /api/v1/auth/google/link`) — the Google address
+   must match the account email.
+
+After linking, the Google button signs straight in.
+
 The app's Content Security Policy (`apps/web/src/proxy.ts`) already allows
 `https://accounts.google.com` and `https://*.gstatic.com` for `script-src` and
 `frame-src`. If the Google button does not appear at all, check the browser

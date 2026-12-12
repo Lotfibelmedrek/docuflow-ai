@@ -42,7 +42,21 @@ declare global {
   }
 }
 
-export default function GoogleSignInButton() {
+type GoogleSignInButtonProps = {
+  /**
+   * "login" starts a session, "link" attaches the Google identity to
+   * the account that is already signed in.
+   */
+  mode?: "login" | "link";
+  onLinked?: () => void;
+  width?: number;
+};
+
+export default function GoogleSignInButton({
+  mode = "login",
+  onLinked,
+  width = 350,
+}: GoogleSignInButtonProps) {
   const router = useRouter();
   const buttonRef = useRef<HTMLDivElement>(null);
   const initializedRef = useRef(false);
@@ -50,6 +64,7 @@ export default function GoogleSignInButton() {
   const [scriptLoaded, setScriptLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
 
   const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
 
@@ -62,18 +77,24 @@ export default function GoogleSignInButton() {
 
       setLoading(true);
       setError("");
+      setSuccess("");
 
       try {
-        const result = await fetch("/api/auth/google", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
+        const result = await fetch(
+          mode === "link"
+            ? "/api/auth/google/link"
+            : "/api/auth/google",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              credential: response.credential,
+            }),
+            cache: "no-store",
           },
-          body: JSON.stringify({
-            credential: response.credential,
-          }),
-          cache: "no-store",
-        });
+        );
 
         const data = await result.json().catch(() => null);
 
@@ -89,6 +110,14 @@ export default function GoogleSignInButton() {
           );
         }
 
+        if (mode === "link") {
+          setSuccess(
+            "Google account linked. You can now sign in with Google."
+          );
+          onLinked?.();
+          return;
+        }
+
         router.replace("/");
         router.refresh();
       } catch (err) {
@@ -101,7 +130,7 @@ export default function GoogleSignInButton() {
         setLoading(false);
       }
     },
-    [router]
+    [mode, onLinked, router]
   );
 
   const initializeGoogle = useCallback(() => {
@@ -134,7 +163,7 @@ export default function GoogleSignInButton() {
           size: "large",
           text: "continue_with",
           shape: "rectangular",
-          width: 350,
+          width,
           logo_alignment: "left",
         }
       );
@@ -143,7 +172,7 @@ export default function GoogleSignInButton() {
     } catch {
       setError("Unable to initialize Google Sign-In.");
     }
-  }, [scriptLoaded, clientId, handleGoogleCredential]);
+  }, [scriptLoaded, clientId, handleGoogleCredential, width]);
 
   useEffect(() => {
     // Initializes the third-party Google widget; setError only runs
@@ -178,7 +207,17 @@ export default function GoogleSignInButton() {
       />
 
       {loading && (
-        <p className="auth-hint">Signing in with Google...</p>
+        <p className="auth-hint">
+          {mode === "link"
+            ? "Linking your Google account..."
+            : "Signing in with Google..."}
+        </p>
+      )}
+
+      {success && (
+        <p className="auth-hint" role="status">
+          {success}
+        </p>
       )}
 
       {error && (

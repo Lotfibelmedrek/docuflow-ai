@@ -15,6 +15,8 @@ import {
   type WorkspaceSummary,
 } from "@/lib/org";
 
+import GoogleSignInButton from "@/components/auth/GoogleSignInButton";
+
 const memberRoles: OrganizationRole[] = [
   "owner",
   "admin",
@@ -434,6 +436,26 @@ export default function SettingsPanel() {
             {actionError}
           </p>
         ) : null}
+      </section>
+
+      <section className="panel">
+        <div className="panel-header">
+          <h2>Sign-in &amp; security</h2>
+          <p>
+            Link your Google account to sign in with one click. The
+            Google address must match your DocuFlow email address.
+          </p>
+        </div>
+
+        <div className="px-5 py-4">
+          <GoogleSignInButton
+            mode="link"
+            width={280}
+            onLinked={() =>
+              setActionMessage("Google account linked successfully.")
+            }
+          />
+        </div>
       </section>
     </div>
   );
