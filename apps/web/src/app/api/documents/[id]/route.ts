@@ -1,0 +1,59 @@
+import { NextRequest, NextResponse } from "next/server";
+
+import {
+  clearSessionCookies,
+  forwardBackendCall,
+  isSameOriginRequest,
+  noStore,
+} from "@/lib/auth-server";
+
+type RouteContext = {
+  params: Promise<{ id: string }>;
+};
+
+export async function DELETE(
+  request: NextRequest,
+  context: RouteContext,
+) {
+  if (!isSameOriginRequest(request)) {
+    return noStore(
+      NextResponse.json(
+        { detail: "Invalid request origin." },
+        { status: 403 },
+      ),
+    );
+  }
+
+  const params = await context.params;
+  const organizationId = request.nextUrl.searchParams.get(
+    "organization_id",
+  );
+
+  if (!organizationId) {
+    return noStore(
+      NextResponse.json(
+        { detail: "organization_id is required." },
+        { status: 400 },
+      ),
+    );
+  }
+
+  const result = await forwardBackendCall(
+    request,
+    `/api/v1/documents/${params.id}?organization_id=${encodeURIComponent(
+      organizationId,
+    )}`,
+    { method: "DELETE" },
+  );
+
+  const response = NextResponse.json(
+    result.payload ?? { detail: "Invalid backend response." },
+    { status: result.status },
+  );
+
+  if (result.status === 401) {
+    clearSessionCookies(response);
+  }
+
+  return noStore(response);
+}

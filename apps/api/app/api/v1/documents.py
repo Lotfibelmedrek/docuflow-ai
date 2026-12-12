@@ -1,0 +1,319 @@
+
+import uuid
+from pathlib import PurePosixPath
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    UploadFile,
+    status,
+)
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import RedirectResponse
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.dependencies import (
+    get_current_user,
+    get_membership,
+    require_membership_role,
+)
+from app.core.database import get_db
+from app.core.config import settings
+from app.core.permissions import (
+    DELETE_DOCUMENT_ROLES,
+    UPLOAD_DOCUMENT_ROLES,
+)
+from app.models.document import Document
+from app.models.user import User
+from app.services.storage_service import get_s3_client
+
+
+router = APIRouter(prefix="/documents", tags=["Documents"])
+
+MAX_FILE_SIZE = 15 * 1024 * 1024
+
+ALLOWED_TYPES = {
+    "application/pdf": ".pdf",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+}
+
+
+async def get_organization_document(
+    document_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    user: User,
+    db: AsyncSession,
+) -> Document:
+    await get_membership(organization_id, user, db)
+
+    result = await db.execute(
+        select(Document).where(
+            Document.id == document_id,
+            Document.organization_id == organization_id,
+        )
+    )
+
+    document = result.scalar_one_or_none()
+
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    return document
+
+
+def serialize_document(document: Document) -> dict:
+    return {
+        "id": str(document.id),
+        "organization_id": str(document.organization_id),
+        "uploaded_by": str(document.uploaded_by) if document.uploaded_by else None,
+        "filename": document.filename,
+        "content_type": document.content_type,
+        "file_size": document.file_size,
+        "status": document.status,
+        "created_at": document.created_at.isoformat(),
+    }
+
+
+def validate_file_signature(content: bytes, content_type: str) -> bool:
+    if content_type == "application/pdf":
+        return content.startswith(b"%PDF-")
+
+    if content_type == "image/jpeg":
+        return content.startswith(b"\xff\xd8\xff")
+
+    if content_type == "image/png":
+        return content.startswith(b"\x89PNG\r\n\x1a\n")
+
+    return False
+
+
+@router.post("/upload", status_code=status.HTTP_201_CREATED)
+async def upload_document(
+    organization_id: uuid.UUID = Form(...),
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    membership = await get_membership(organization_id, user, db)
+
+    require_membership_role(
+        membership,
+        UPLOAD_DOCUMENT_ROLES,
+        "upload documents",
+    )
+
+    content_type = (file.content_type or "").lower()
+
+    if content_type not in ALLOWED_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Only PDF, JPEG and PNG files are supported",
+        )
+
+    original_filename = (file.filename or "document").replace("\\", "/")
+    filename = PurePosixPath(original_filename).name
+
+    if not filename or len(filename) > 255:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid filename",
+        )
+
+    extension = ALLOWED_TYPES[content_type]
+
+    if not filename.lower().endswith(extension):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="File extension does not match its content type",
+        )
+
+    content = await file.read(MAX_FILE_SIZE + 1)
+
+    if not content:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The uploaded file is empty",
+        )
+
+    if len(content) > MAX_FILE_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Maximum file size is 15 MB",
+        )
+
+    if not validate_file_signature(content, content_type):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The file content does not match its declared type",
+        )
+
+    document_id = uuid.uuid4()
+    storage_key = f"{organization_id}/{document_id}{extension}"
+
+    client = None
+
+    try:
+        client = get_s3_client()
+
+        await run_in_threadpool(
+            client.put_object,
+            Bucket=settings.s3_bucket_name,
+            Key=storage_key,
+            Body=content,
+            ContentType=content_type,
+        )
+
+        document = Document(
+            id=document_id,
+            organization_id=organization_id,
+            uploaded_by=user.id,
+            filename=filename,
+            storage_key=storage_key,
+            content_type=content_type,
+            file_size=len(content),
+            status="uploaded",
+        )
+
+        db.add(document)
+        await db.commit()
+        await db.refresh(document)
+
+        return serialize_document(document)
+
+    except Exception as exc:
+        await db.rollback()
+
+        if client is not None:
+            try:
+                await run_in_threadpool(
+                    client.delete_object,
+                    Bucket=settings.s3_bucket_name,
+                    Key=storage_key,
+                )
+            except Exception:
+                pass
+
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Document upload failed",
+        ) from exc
+
+
+@router.get("")
+async def list_documents(
+    organization_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_membership(organization_id, user, db)
+
+    result = await db.execute(
+        select(Document)
+        .where(Document.organization_id == organization_id)
+        .order_by(Document.created_at.desc())
+    )
+
+    documents = result.scalars().all()
+
+    return {
+        "total": len(documents),
+        "documents": [serialize_document(doc) for doc in documents],
+    }
+
+
+@router.get("/{document_id}")
+async def get_document(
+    document_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    document = await get_organization_document(
+        document_id, organization_id, user, db
+    )
+
+    return serialize_document(document)
+
+
+@router.get("/{document_id}/download")
+async def download_document(
+    document_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    document = await get_organization_document(
+        document_id, organization_id, user, db
+    )
+
+    client = get_s3_client()
+
+    try:
+        url = await run_in_threadpool(
+            client.generate_presigned_url,
+            "get_object",
+            Params={
+                "Bucket": settings.s3_bucket_name,
+                "Key": document.storage_key,
+                "ResponseContentDisposition": (
+                    f'attachment; filename="{document.filename}"'
+                ),
+            },
+            ExpiresIn=60,
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Document storage is temporarily unavailable",
+        )
+
+    return RedirectResponse(url=url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+
+
+@router.delete("/{document_id}")
+async def delete_document(
+    document_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    membership = await get_membership(organization_id, user, db)
+
+    require_membership_role(
+        membership,
+        DELETE_DOCUMENT_ROLES,
+        "delete documents",
+    )
+
+    document = await get_organization_document(
+        document_id, organization_id, user, db
+    )
+
+    client = get_s3_client()
+
+    try:
+        await run_in_threadpool(
+            client.delete_object,
+            Bucket=settings.s3_bucket_name,
+            Key=document.storage_key,
+        )
+
+        await db.delete(document)
+        await db.commit()
+
+        return {"message": "Document deleted successfully"}
+
+    except Exception:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Document deletion failed",
+        )

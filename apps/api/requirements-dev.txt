@@ -1,0 +1,4 @@
+# Test and tooling dependencies.
+-r requirements.txt
+
+httpx==0.29.0

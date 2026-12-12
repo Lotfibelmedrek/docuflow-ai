@@ -1,0 +1,17 @@
+# Runtime dependencies for the DocuFlow AI API.
+# Install with: pip install -r requirements.txt
+
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+SQLAlchemy==2.1.9
+asyncpg==0.32.0
+alembic==1.20.1
+pydantic==2.14.4
+pydantic-settings==2.16.3
+email-validator==2.4.0
+PyJWT==2.15.1
+pwdlib[argon2]==0.4.2
+python-multipart==0.0.34
+boto3==1.44.15
+google-auth==2.63.1
+python-dotenv==1.2.4

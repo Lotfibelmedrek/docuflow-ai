@@ -1,0 +1,78 @@
+import { NextRequest, NextResponse } from "next/server";
+
+import {
+  clearSessionCookies,
+  forwardBackendCall,
+  forwardBackendMultipart,
+  isSameOriginRequest,
+  noStore,
+} from "@/lib/auth-server";
+
+export async function GET(request: NextRequest) {
+  if (!isSameOriginRequest(request)) {
+    return noStore(
+      NextResponse.json(
+        { detail: "Invalid request origin." },
+        { status: 403 },
+      ),
+    );
+  }
+
+  const organizationId = request.nextUrl.searchParams.get(
+    "organization_id",
+  );
+
+  if (!organizationId) {
+    return noStore(
+      NextResponse.json(
+        { detail: "organization_id is required." },
+        { status: 400 },
+      ),
+    );
+  }
+
+  const result = await forwardBackendCall(
+    request,
+    `/api/v1/documents?organization_id=${encodeURIComponent(
+      organizationId,
+    )}`,
+  );
+
+  const response = NextResponse.json(
+    result.payload ?? { detail: "Invalid backend response." },
+    { status: result.status },
+  );
+
+  if (result.status === 401) {
+    clearSessionCookies(response);
+  }
+
+  return noStore(response);
+}
+
+export async function POST(request: NextRequest) {
+  if (!isSameOriginRequest(request)) {
+    return noStore(
+      NextResponse.json(
+        { detail: "Invalid request origin." },
+        { status: 403 },
+      ),
+    );
+  }
+
+  const result = await forwardBackendMultipart(
+    request,
+    "/api/v1/documents/upload",
+  );
+
+  const response = NextResponse.json(
+    result.payload ?? { detail: "Invalid backend response." },
+    { status: result.status },
+  );
+
+  if (result.status === 401) {
+    clearSessionCookies(response);
+  }
+
+  return noStore(response);
+}

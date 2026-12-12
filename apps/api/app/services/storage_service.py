@@ -1,0 +1,36 @@
+
+import boto3
+from botocore.config import Config
+
+from app.core.config import settings
+
+
+def get_s3_client():
+    return boto3.client(
+        "s3",
+        endpoint_url=settings.s3_endpoint_url,
+        aws_access_key_id=settings.s3_access_key,
+        aws_secret_access_key=settings.s3_secret_key.get_secret_value(),
+        region_name=settings.s3_region,
+        config=Config(
+            signature_version="s3v4",
+            s3={"addressing_style": "path"},
+        ),
+    )
+
+
+def ensure_bucket_exists():
+    client = get_s3_client()
+
+    try:
+        client.head_bucket(Bucket=settings.s3_bucket_name)
+    except Exception as error:
+        response = getattr(error, "response", {})
+        status_code = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+
+        if status_code == 404:
+            client.create_bucket(Bucket=settings.s3_bucket_name)
+        else:
+            raise
+
+    return True

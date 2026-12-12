@@ -1,0 +1,73 @@
+
+from pathlib import Path
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[4]
+
+
+class Settings(BaseSettings):
+    # PostgreSQL
+    postgres_user: str
+    postgres_password: SecretStr
+    postgres_db: str
+    postgres_host: str = "127.0.0.1"
+    postgres_port: int = 5433
+
+    # Google Identity
+    google_client_id: str
+
+    # DocuFlow JWT
+    jwt_secret_key: SecretStr
+    jwt_issuer: str = "docuflow-ai"
+    jwt_audience: str = "docuflow-ai-users"
+    access_token_expire_minutes: int = 30
+    refresh_token_expire_days: int = 30
+    refresh_reuse_grace_seconds: int = 30
+
+    # Email verification and password reset
+    frontend_url: str = "http://localhost:3000"
+    email_verification_expire_hours: int = 24
+    password_reset_expire_minutes: int = 60
+    require_email_verification: bool = True
+
+    # SMTP delivery. When smtp_host is empty, emails are logged instead.
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_from_email: str = "no-reply@docuflow.ai"
+    smtp_use_tls: bool = True
+
+    # Login protection
+    login_max_attempts: int = 5
+    login_ip_max_attempts: int = 25
+    login_lockout_minutes: int = 15
+
+    # Comma-separated list of allowed browser origins for the API.
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+
+    # Trust X-Forwarded-For / X-Real-IP only when the direct peer is a
+    # loopback or private-network proxy (the Next.js BFF, a reverse
+    # proxy, or a container network) and it presents the shared
+    # proxy secret below.
+    trust_forwarded_headers: bool = True
+    docuflow_proxy_secret: SecretStr | None = None
+
+    # Silo / S3 Storage
+    s3_endpoint_url: str = "http://127.0.0.1:9000"
+    s3_access_key: str
+    s3_secret_key: SecretStr
+    s3_bucket_name: str = "docuflow-documents"
+    s3_region: str = "us-east-1"
+
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+
+settings = Settings()
