@@ -14,7 +14,7 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import (
@@ -224,6 +224,119 @@ async def upload_document(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Document upload failed",
         ) from exc
+
+
+@router.get("/stats")
+async def get_document_stats(
+    organization_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_membership(organization_id, user, db)
+
+    def count_status(value: str):
+        return func.sum(case((Document.status == value, 1), else_=0))
+
+    def count_method(value: str):
+        return func.sum(
+            case((Document.extraction_method == value, 1), else_=0)
+        )
+
+    row = (
+        await db.execute(
+            select(
+                func.count(Document.id),
+                count_status("uploaded"),
+                count_status("processing"),
+                count_status("processed"),
+                count_status("failed"),
+                func.coalesce(func.sum(Document.page_count), 0),
+                func.coalesce(func.sum(Document.word_count), 0),
+                func.coalesce(func.sum(Document.file_size), 0),
+                count_method("ocr"),
+                count_method("native"),
+                count_method("mixed"),
+                func.avg(
+                    case(
+                        (
+                            Document.status == "processed",
+                            func.extract(
+                                "epoch",
+                                Document.processed_at - Document.created_at,
+                            ),
+                        )
+                    )
+                ),
+            ).where(Document.organization_id == organization_id)
+        )
+    ).one()
+
+    (
+        total,
+        uploaded,
+        processing,
+        processed,
+        failed,
+        total_pages,
+        total_words,
+        total_size_bytes,
+        ocr_count,
+        native_count,
+        mixed_count,
+        avg_processing_seconds,
+    ) = row
+
+    total = int(total or 0)
+    processed = int(processed or 0)
+
+    recent_result = await db.execute(
+        select(Document)
+        .where(Document.organization_id == organization_id)
+        .order_by(
+            func.coalesce(Document.processed_at, Document.created_at).desc()
+        )
+        .limit(5)
+    )
+    recent_documents = recent_result.scalars().all()
+
+    return {
+        "organization_id": str(organization_id),
+        "total": total,
+        "by_status": {
+            "uploaded": int(uploaded or 0),
+            "processing": int(processing or 0),
+            "processed": processed,
+            "failed": int(failed or 0),
+        },
+        "processed_percentage": (
+            round(processed * 100 / total, 1) if total else 0.0
+        ),
+        "total_pages": int(total_pages or 0),
+        "total_words": int(total_words or 0),
+        "total_size_bytes": int(total_size_bytes or 0),
+        "ocr_count": int(ocr_count or 0),
+        "native_count": int(native_count or 0),
+        "mixed_count": int(mixed_count or 0),
+        "avg_processing_seconds": (
+            round(float(avg_processing_seconds), 2)
+            if avg_processing_seconds is not None
+            else None
+        ),
+        "recent_documents": [
+            {
+                "id": str(document.id),
+                "filename": document.filename,
+                "status": document.status,
+                "created_at": document.created_at.isoformat(),
+                "processed_at": (
+                    document.processed_at.isoformat()
+                    if document.processed_at
+                    else None
+                ),
+            }
+            for document in recent_documents
+        ],
+    }
 
 
 @router.get("")

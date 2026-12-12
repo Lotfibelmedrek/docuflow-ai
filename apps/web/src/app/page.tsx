@@ -16,7 +16,6 @@ import {
   Plus,
   Upload,
   ArrowUpRight,
-  Clock3,
   CheckCircle2,
   AlertCircle,
   MoreHorizontal,
@@ -26,11 +25,16 @@ import {
   Menu,
   X,
   LogOut,
+  Type,
 } from "lucide-react";
 
 import ApiStatus from "@/components/ApiStatus";
 import DocumentsPanel from "@/components/documents/DocumentsPanel";
 import SettingsPanel from "@/components/settings/SettingsPanel";
+import {
+  getDocumentStats,
+  type DocumentStats,
+} from "@/lib/documents";
 
 // ============================================
 // TYPES
@@ -56,6 +60,44 @@ type SessionState =
   | "authenticated"
   | "unauthenticated"
   | "error";
+
+function formatCount(value: number): string {
+  return value.toLocaleString("en-US");
+}
+
+function formatRelativeTime(value: string | null): string {
+  if (!value) {
+    return "";
+  }
+
+  const diffMs = Date.now() - new Date(value).getTime();
+
+  if (Number.isNaN(diffMs)) {
+    return "";
+  }
+
+  const seconds = Math.floor(diffMs / 1000);
+
+  if (seconds < 60) {
+    return "just now";
+  }
+
+  const minutes = Math.floor(seconds / 60);
+
+  if (minutes < 60) {
+    return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+  }
+
+  const hours = Math.floor(minutes / 60);
+
+  if (hours < 24) {
+    return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+  }
+
+  const days = Math.floor(hours / 24);
+
+  return `${days} day${days === 1 ? "" : "s"} ago`;
+}
 
 // ============================================
 // NAVIGATION
@@ -107,6 +149,9 @@ export default function DashboardPage() {
 
   const [activeWorkspaceId, setActiveWorkspaceId] =
     useState<string | null>(null);
+
+  const [documentStats, setDocumentStats] =
+    useState<DocumentStats | null>(null);
 
   const [logoutLoading, setLogoutLoading] =
     useState(false);
@@ -201,6 +246,36 @@ export default function DashboardPage() {
       controller.abort();
     };
   }, [checkSession]);
+
+  useEffect(() => {
+    const workspaceId =
+      activeWorkspaceId ?? currentUser?.workspaces?.[0]?.id;
+
+    if (!workspaceId) {
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadStats() {
+      const result = await getDocumentStats(workspaceId as string);
+
+      if (!cancelled && result.status === 200 && result.data) {
+        setDocumentStats(result.data);
+      }
+    }
+
+    void loadStats();
+
+    const timer = setInterval(() => {
+      void loadStats();
+    }, 30000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeWorkspaceId, currentUser]);
 
   // ==========================================
   // LOGOUT
@@ -443,11 +518,11 @@ export default function DashboardPage() {
 
                 <span>{item.label}</span>
 
-                {item.label === "Documents" && (
+                {item.label === "Documents" && documentStats ? (
                   <span className="nav-count">
-                    4
+                    {formatCount(documentStats.total)}
                   </span>
-                )}
+                ) : null}
               </button>
             );
           })}
@@ -633,8 +708,8 @@ export default function DashboardPage() {
               <AlertCircle size={16} />
 
               <span>
-                Statistics are illustrative until analytics is
-                connected. Documents below are live workspace data.
+                Live workspace statistics, computed from your
+                documents.
               </span>
 
             </div>
@@ -656,15 +731,19 @@ export default function DashboardPage() {
                 </div>
 
                 <div className="stat-value">
-                  1,284
+                  {documentStats
+                    ? formatCount(documentStats.total)
+                    : "—"}
                 </div>
 
                 <div className="stat-footer">
                   <span className="trend-positive">
-                    +12.8%
+                    {documentStats
+                      ? `${formatCount(documentStats.total_pages)} page${documentStats.total_pages === 1 ? "" : "s"}`
+                      : "—"}
                   </span>
 
-                  <span>vs. last month</span>
+                  <span>indexed</span>
                 </div>
 
               </div>
@@ -682,12 +761,16 @@ export default function DashboardPage() {
                 </div>
 
                 <div className="stat-value">
-                  1,102
+                  {documentStats
+                    ? formatCount(documentStats.by_status.processed)
+                    : "—"}
                 </div>
 
                 <div className="stat-footer">
                   <span className="trend-positive">
-                    85.8%
+                    {documentStats
+                      ? `${documentStats.processed_percentage.toFixed(1)}%`
+                      : "—"}
                   </span>
 
                   <span>of all documents</span>
@@ -708,7 +791,9 @@ export default function DashboardPage() {
                 </div>
 
                 <div className="stat-value">
-                  24
+                  {documentStats
+                    ? formatCount(documentStats.by_status.failed)
+                    : "—"}
                 </div>
 
                 <div className="stat-footer">
@@ -721,28 +806,38 @@ export default function DashboardPage() {
 
               </div>
 
-              {/* PROCESSING TIME */}
+              {/* WORDS EXTRACTED */}
 
               <div className="stat-card">
 
                 <div className="stat-top">
-                  <span>AI processing time</span>
+                  <span>Words extracted</span>
 
                   <div className="stat-icon purple">
-                    <Clock3 size={19} />
+                    <Type size={19} />
                   </div>
                 </div>
 
                 <div className="stat-value">
-                  3.2<span className="stat-unit">s</span>
+                  {documentStats
+                    ? formatCount(documentStats.total_words)
+                    : "—"}
                 </div>
 
                 <div className="stat-footer">
                   <span className="trend-positive">
-                    -18.4%
+                    {documentStats
+                      ? `${formatCount(documentStats.ocr_count)} OCR`
+                      : "—"}
                   </span>
 
-                  <span>vs. last month</span>
+                  <span>
+                    vs{" "}
+                    {documentStats
+                      ? formatCount(documentStats.native_count)
+                      : "—"}{" "}
+                    native
+                  </span>
                 </div>
 
               </div>
@@ -794,16 +889,31 @@ export default function DashboardPage() {
                   </div>
 
                   <div className="processing-number">
-                    85.8%
+                    {documentStats
+                      ? `${documentStats.processed_percentage.toFixed(1)}%`
+                      : "—"}
                   </div>
 
                   <div className="progress-track">
-                    <div className="progress-fill" />
+                    <div
+                      className="progress-fill"
+                      style={{
+                        width: `${documentStats?.processed_percentage ?? 0}%`,
+                      }}
+                    />
                   </div>
 
                   <div className="progress-labels">
-                    <span>1,102 processed</span>
-                    <span>1,284 total</span>
+                    <span>
+                      {documentStats
+                        ? `${formatCount(documentStats.by_status.processed)} processed`
+                        : "—"}
+                    </span>
+                    <span>
+                      {documentStats
+                        ? `${formatCount(documentStats.total)} total`
+                        : "—"}
+                    </span>
                   </div>
 
                   <div className="processing-breakdown">
@@ -811,19 +921,36 @@ export default function DashboardPage() {
                     <div>
                       <span className="legend-dot green-dot" />
                       <span>Completed</span>
-                      <strong>1,102</strong>
+                      <strong>
+                        {documentStats
+                          ? formatCount(
+                              documentStats.by_status.processed,
+                            )
+                          : "—"}
+                      </strong>
                     </div>
 
                     <div>
                       <span className="legend-dot orange-dot" />
                       <span>In review</span>
-                      <strong>24</strong>
+                      <strong>
+                        {documentStats
+                          ? formatCount(documentStats.by_status.failed)
+                          : "—"}
+                      </strong>
                     </div>
 
                     <div>
                       <span className="legend-dot gray-dot" />
                       <span>Other / pending</span>
-                      <strong>158</strong>
+                      <strong>
+                        {documentStats
+                          ? formatCount(
+                              documentStats.by_status.uploaded +
+                                documentStats.by_status.processing,
+                            )
+                          : "—"}
+                      </strong>
                     </div>
 
                   </div>
@@ -848,61 +975,58 @@ export default function DashboardPage() {
 
                   <div className="activity-list">
 
-                    <div className="activity-item">
+                    {(documentStats?.recent_documents ?? []).map(
+                      (document) => {
+                        const isProcessed =
+                          document.status === "processed";
+                        const isFailed = document.status === "failed";
+                        const ActivityIcon = isProcessed
+                          ? CheckCircle2
+                          : isFailed
+                            ? AlertCircle
+                            : Upload;
+                        const tone = isProcessed
+                          ? "green"
+                          : isFailed
+                            ? "orange"
+                            : "blue";
+                        const title = isProcessed
+                          ? "Document processed"
+                          : isFailed
+                            ? "Processing failed"
+                            : "New document uploaded";
 
-                      <div className="activity-icon green">
-                        <CheckCircle2 size={16} />
-                      </div>
+                        return (
+                          <div
+                            className="activity-item"
+                            key={document.id}
+                          >
+                            <div
+                              className={`activity-icon ${tone}`}
+                            >
+                              <ActivityIcon size={16} />
+                            </div>
 
-                      <div className="activity-copy">
-                        <strong>Document approved</strong>
+                            <div className="activity-copy">
+                              <strong>{title}</strong>
 
-                        <span>
-                          Invoice_ABC_2026.pdf
-                        </span>
+                              <span>{document.filename}</span>
 
-                        <small>12 minutes ago</small>
-                      </div>
+                              <small>
+                                {formatRelativeTime(
+                                  document.processed_at ??
+                                    document.created_at,
+                                )}
+                              </small>
+                            </div>
+                          </div>
+                        );
+                      },
+                    )}
 
-                    </div>
-
-                    <div className="activity-item">
-
-                      <div className="activity-icon blue">
-                        <Upload size={16} />
-                      </div>
-
-                      <div className="activity-copy">
-                        <strong>
-                          New document uploaded
-                        </strong>
-
-                        <span>
-                          Purchase_Order_045.pdf
-                        </span>
-
-                        <small>38 minutes ago</small>
-                      </div>
-
-                    </div>
-
-                    <div className="activity-item">
-
-                      <div className="activity-icon orange">
-                        <AlertCircle size={16} />
-                      </div>
-
-                      <div className="activity-copy">
-                        <strong>Review required</strong>
-
-                        <span>
-                          Facture_Fournisseur_02.pdf
-                        </span>
-
-                        <small>1 hour ago</small>
-                      </div>
-
-                    </div>
+                    {!documentStats?.recent_documents?.length ? (
+                      <p>No document activity yet.</p>
+                    ) : null}
 
                   </div>
 

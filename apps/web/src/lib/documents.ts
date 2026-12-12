@@ -30,6 +30,32 @@ export type DocumentTextResponse = {
   text: string;
 };
 
+export type DocumentStats = {
+  organization_id: string;
+  total: number;
+  by_status: {
+    uploaded: number;
+    processing: number;
+    processed: number;
+    failed: number;
+  };
+  processed_percentage: number;
+  total_pages: number;
+  total_words: number;
+  total_size_bytes: number;
+  ocr_count: number;
+  native_count: number;
+  mixed_count: number;
+  avg_processing_seconds: number | null;
+  recent_documents: {
+    id: string;
+    filename: string;
+    status: DocumentRecordStatus;
+    created_at: string;
+    processed_at: string | null;
+  }[];
+};
+
 export type DocumentListResponse = {
   total: number;
   documents: ApiDocument[];
@@ -170,4 +196,14 @@ export async function reprocessDocument(
         ? result.data.detail
         : undefined,
   };
+}
+
+export async function getDocumentStats(
+  organizationId: string,
+): Promise<{ status: number; data: DocumentStats | null }> {
+  return requestJson<DocumentStats>(
+    `/api/documents/stats?organization_id=${encodeURIComponent(
+      organizationId,
+    )}`,
+  );
 }
