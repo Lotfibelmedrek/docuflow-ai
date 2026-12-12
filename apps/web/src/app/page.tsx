@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 
 import ApiStatus from "@/components/ApiStatus";
+import AssistantPanel from "@/components/assistant/AssistantPanel";
 import DocumentsPanel from "@/components/documents/DocumentsPanel";
 import ProcessingPanel from "@/components/documents/ProcessingPanel";
 import SettingsPanel from "@/components/settings/SettingsPanel";
@@ -1694,6 +1695,41 @@ export default function DashboardPage() {
               </div>
 
             </section>
+
+          </div>
+
+        ) : activeSection === "AI Assistant" ? (
+
+          /* =================================
+             AI ASSISTANT
+          ================================= */
+
+          <div className="page-content">
+
+            <div className="welcome-row">
+
+              <div>
+
+                <div className="eyebrow">
+                  <span className="eyebrow-dot" />
+                  WORKSPACE AI ASSISTANT
+                </div>
+
+                <h1>AI Assistant</h1>
+
+                <p className="page-description">
+                  Ask questions about the extracted text of{" "}
+                  {workspaceName}.
+                </p>
+
+              </div>
+
+            </div>
+
+            <AssistantPanel
+              organizationId={activeWorkspace?.id ?? ""}
+              organizationName={workspaceName}
+            />
 
           </div>
 

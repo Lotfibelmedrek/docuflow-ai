@@ -220,3 +220,27 @@ export async function getDocumentStats(
     )}`,
   );
 }
+
+export type AskSource = {
+  document_id: string;
+  filename: string;
+  excerpt: string;
+  score: number;
+};
+
+export type AskResponse = {
+  answer: string;
+  mode: "llm" | "extractive";
+  model: string | null;
+  sources: AskSource[];
+};
+
+export async function askDocuments(
+  organizationId: string,
+  question: string,
+): Promise<{ status: number; data: AskResponse | null }> {
+  return requestJson<AskResponse>("/api/documents/ask", {
+    method: "POST",
+    body: JSON.stringify({ question, organization_id: organizationId }),
+  });
+}

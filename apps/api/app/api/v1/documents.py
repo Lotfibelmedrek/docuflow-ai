@@ -15,6 +15,7 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +33,7 @@ from app.core.permissions import (
 from app.models.document import Document
 from app.models.user import User
 from app.services.document_processing import process_document
+from app.services.document_qa import ask_about_documents
 from app.services.storage_service import get_s3_client
 
 
@@ -44,6 +46,11 @@ ALLOWED_TYPES = {
     "image/jpeg": ".jpg",
     "image/png": ".png",
 }
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=3, max_length=500)
+    organization_id: uuid.UUID
 
 
 async def get_organization_document(
@@ -225,6 +232,21 @@ async def upload_document(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Document upload failed",
         ) from exc
+
+
+@router.post("/ask")
+async def ask_documents(
+    data: AskRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_membership(data.organization_id, user, db)
+
+    return await ask_about_documents(
+        db,
+        data.organization_id,
+        data.question.strip(),
+    )
 
 
 @router.get("/stats")

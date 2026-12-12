@@ -63,6 +63,12 @@ class Settings(BaseSettings):
     s3_bucket_name: str = "docuflow-documents"
     s3_region: str = "us-east-1"
 
+    # AI Assistant. Without an API key the assistant falls back to
+    # extractive search over already-extracted document text.
+    ai_api_key: SecretStr | None = None
+    ai_base_url: str = "https://api.openai.com/v1"
+    ai_model: str = "gpt-4o-mini"
+
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",

@@ -1658,3 +1658,144 @@ td {
 .blue-dot {
   background: #4169df;
 }
+
+.assistant-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 560px;
+  overflow-y: auto;
+  padding: 20px;
+}
+
+.assistant-empty {
+  align-items: center;
+  color: #778197;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 28px 12px;
+  text-align: center;
+}
+
+.assistant-empty p {
+  max-width: 520px;
+}
+
+.assistant-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
+.assistant-chip {
+  background: #f8fafc;
+  border: 1px solid #e4eaf7;
+  border-radius: 999px;
+  color: #334155;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 7px 13px;
+}
+
+.assistant-chip:hover {
+  border-color: #4169df;
+  color: #4169df;
+}
+
+.assistant-message {
+  border-radius: 14px;
+  font-size: 14px;
+  line-height: 1.55;
+  max-width: 85%;
+  padding: 12px 15px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.assistant-message.user {
+  align-self: flex-end;
+  background: #4169df;
+  border-bottom-right-radius: 4px;
+  color: #fff;
+}
+
+.assistant-message.assistant {
+  align-self: flex-start;
+  background: #f8fafc;
+  border: 1px solid #e4eaf7;
+  border-bottom-left-radius: 4px;
+  color: #1e293b;
+}
+
+.assistant-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.assistant-source {
+  background: #fff;
+  border: 1px solid #e4eaf7;
+  border-radius: 10px;
+  padding: 9px 11px;
+}
+
+.assistant-source strong {
+  align-items: center;
+  display: flex;
+  font-size: 12px;
+  gap: 5px;
+}
+
+.assistant-source p {
+  color: #64748b;
+  font-size: 12px;
+  margin: 5px 0 0;
+}
+
+.assistant-mode {
+  color: #94a3b8;
+  display: block;
+  font-size: 11px;
+  margin-top: 9px;
+}
+
+.assistant-form {
+  border-top: 1px solid #e4eaf7;
+  display: flex;
+  gap: 10px;
+  padding: 14px 20px;
+}
+
+.assistant-form input {
+  border: 1px solid #e4eaf7;
+  border-radius: 10px;
+  flex: 1;
+  font-size: 14px;
+  outline: none;
+  padding: 11px 14px;
+}
+
+.assistant-form input:focus {
+  border-color: #4169df;
+}
+
+.assistant-send {
+  align-items: center;
+  background: #4169df;
+  border: none;
+  border-radius: 10px;
+  color: #fff;
+  cursor: pointer;
+  display: flex;
+  justify-content: center;
+  padding: 0 15px;
+}
+
+.assistant-send:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
