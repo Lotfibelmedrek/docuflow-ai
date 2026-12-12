@@ -47,6 +47,19 @@ export type DocumentStats = {
   native_count: number;
   mixed_count: number;
   avg_processing_seconds: number | null;
+  median_processing_seconds: number | null;
+  daily_activity: {
+    date: string;
+    uploaded: number;
+    processed: number;
+  }[];
+  top_documents_by_words: {
+    id: string;
+    filename: string;
+    status: DocumentRecordStatus;
+    word_count: number;
+    page_count: number;
+  }[];
   recent_documents: {
     id: string;
     filename: string;

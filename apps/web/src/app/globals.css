@@ -1573,3 +1573,88 @@ td {
   font-size: 14px;
   margin: 0;
 }
+
+.analytics-legend {
+  display: flex;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.analytics-legend > div {
+  align-items: center;
+  display: flex;
+  font-size: 12px;
+  gap: 6px;
+}
+
+.analytics-chart {
+  align-items: flex-end;
+  border-bottom: 1px solid #e4eaf7;
+  display: flex;
+  gap: 3px;
+  height: 190px;
+  padding: 0 4px;
+}
+
+.analytics-bar-col {
+  align-items: flex-end;
+  display: flex;
+  flex: 1;
+  gap: 1px;
+  height: 100%;
+  justify-content: center;
+  min-width: 0;
+}
+
+.analytics-bar {
+  background: #4169df;
+  border-radius: 3px 3px 0 0;
+  min-height: 2px;
+  width: 7px;
+}
+
+.analytics-bar.processed-bar {
+  background: #1fa97a;
+}
+
+.analytics-labels {
+  display: flex;
+  gap: 3px;
+  margin-top: 6px;
+  padding: 0 4px;
+}
+
+.analytics-label {
+  color: #94a3b8;
+  flex: 1;
+  font-size: 10px;
+  min-width: 0;
+  overflow: hidden;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.method-stack {
+  background: #e9ecf2;
+  border-radius: 999px;
+  display: flex;
+  height: 12px;
+  margin-bottom: 14px;
+  overflow: hidden;
+}
+
+.method-segment.native {
+  background: #4169df;
+}
+
+.method-segment.ocr {
+  background: #8b5cf6;
+}
+
+.method-segment.mixed {
+  background: #f59e0b;
+}
+
+.blue-dot {
+  background: #4169df;
+}

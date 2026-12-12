@@ -16,6 +16,7 @@ import {
   Plus,
   Upload,
   ArrowUpRight,
+  Clock3,
   CheckCircle2,
   AlertCircle,
   MoreHorizontal,
@@ -97,6 +98,49 @@ function formatRelativeTime(value: string | null): string {
   const days = Math.floor(hours / 24);
 
   return `${days} day${days === 1 ? "" : "s"} ago`;
+}
+
+function formatStorageBytes(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+
+  let value = bytes;
+  let unit = "B";
+
+  for (const next of ["KB", "MB", "GB"]) {
+    if (value < 1024) {
+      break;
+    }
+
+    value /= 1024;
+    unit = next;
+  }
+
+  return `${value.toFixed(1)} ${unit}`;
+}
+
+function formatDurationSeconds(
+  seconds: number | null,
+): string {
+  if (seconds === null || !Number.isFinite(seconds)) {
+    return "—";
+  }
+
+  if (seconds < 60) {
+    return `${Math.round(seconds)}s`;
+  }
+
+  const totalMinutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+
+  if (totalMinutes < 60) {
+    return `${totalMinutes}m ${rest}s`;
+  }
+
+  const hours = Math.floor(totalMinutes / 60);
+
+  return `${hours}h ${totalMinutes % 60}m`;
 }
 
 // ============================================
@@ -409,6 +453,34 @@ export default function DashboardPage() {
     workspaceRole === "owner" ||
     workspaceRole === "admin" ||
     workspaceRole === "operator";
+
+  const analyticsMethodTotal = documentStats
+    ? documentStats.native_count +
+      documentStats.ocr_count +
+      documentStats.mixed_count
+    : 0;
+
+  const analyticsCompletedTotal = documentStats
+    ? documentStats.by_status.processed +
+      documentStats.by_status.failed
+    : 0;
+
+  const analyticsSuccessRate =
+    documentStats && analyticsCompletedTotal > 0
+      ? (documentStats.by_status.processed /
+          analyticsCompletedTotal) *
+        100
+      : null;
+
+  const analyticsChartMax = documentStats
+    ? Math.max(
+        1,
+        ...documentStats.daily_activity.flatMap((day) => [
+          day.uploaded,
+          day.processed,
+        ]),
+      )
+    : 1;
 
   const userEmail =
     currentUser?.email || "";
@@ -1091,6 +1163,414 @@ export default function DashboardPage() {
 
         ) : activeSection === "Settings" ? (
           <SettingsPanel />
+        ) : activeSection === "Analytics" ? (
+
+          /* =================================
+             ANALYTICS
+          ================================= */
+
+          <div className="page-content">
+
+            <div className="welcome-row">
+
+              <div>
+
+                <div className="eyebrow">
+                  <span className="eyebrow-dot" />
+                  WORKSPACE ANALYTICS
+                </div>
+
+                <h1>Analytics</h1>
+
+                <p className="page-description">
+                  Processing performance and document activity
+                  for {workspaceName}.
+                </p>
+
+              </div>
+
+            </div>
+
+            <section className="stats-grid">
+
+              <div className="stat-card">
+                <div className="stat-top">
+                  <span>Success rate</span>
+                  <div className="stat-icon green">
+                    <CheckCircle2 size={19} />
+                  </div>
+                </div>
+                <div className="stat-value">
+                  {analyticsSuccessRate !== null
+                    ? `${analyticsSuccessRate.toFixed(1)}%`
+                    : "—"}
+                </div>
+                <div className="stat-footer">
+                  <span className="trend-positive">
+                    {documentStats
+                      ? `${formatCount(documentStats.by_status.processed)} processed`
+                      : "—"}
+                  </span>
+                  <span>
+                    vs{" "}
+                    {documentStats
+                      ? formatCount(documentStats.by_status.failed)
+                      : "—"}{" "}
+                    failed
+                  </span>
+                </div>
+              </div>
+
+              <div className="stat-card">
+                <div className="stat-top">
+                  <span>Median processing time</span>
+                  <div className="stat-icon purple">
+                    <Clock3 size={19} />
+                  </div>
+                </div>
+                <div className="stat-value">
+                  {formatDurationSeconds(
+                    documentStats?.median_processing_seconds ??
+                      null,
+                  )}
+                </div>
+                <div className="stat-footer">
+                  <span className="trend-neutral">Median</span>
+                  <span>upload to processed</span>
+                </div>
+              </div>
+
+              <div className="stat-card">
+                <div className="stat-top">
+                  <span>Words extracted</span>
+                  <div className="stat-icon blue">
+                    <Type size={19} />
+                  </div>
+                </div>
+                <div className="stat-value">
+                  {documentStats
+                    ? formatCount(documentStats.total_words)
+                    : "—"}
+                </div>
+                <div className="stat-footer">
+                  <span className="trend-positive">
+                    {documentStats
+                      ? `${formatCount(documentStats.total_pages)} page${documentStats.total_pages === 1 ? "" : "s"}`
+                      : "—"}
+                  </span>
+                  <span>indexed</span>
+                </div>
+              </div>
+
+              <div className="stat-card">
+                <div className="stat-top">
+                  <span>Storage used</span>
+                  <div className="stat-icon orange">
+                    <Files size={19} />
+                  </div>
+                </div>
+                <div className="stat-value">
+                  {documentStats
+                    ? formatStorageBytes(
+                        documentStats.total_size_bytes,
+                      )
+                    : "—"}
+                </div>
+                <div className="stat-footer">
+                  <span className="trend-neutral">
+                    {documentStats
+                      ? `${formatCount(documentStats.total)} document${documentStats.total === 1 ? "" : "s"}`
+                      : "—"}
+                  </span>
+                  <span>in workspace</span>
+                </div>
+              </div>
+
+            </section>
+
+            <section className="content-grid">
+
+              <div>
+
+                <div className="panel">
+
+                  <div className="panel-header">
+                    <div>
+                      <h2>Document activity</h2>
+                      <p>
+                        Uploads and processed documents over
+                        the last 30 days.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="px-5 py-4">
+
+                    <div className="analytics-legend">
+                      <div>
+                        <span className="legend-dot blue-dot" />
+                        <span>Uploaded</span>
+                      </div>
+                      <div>
+                        <span className="legend-dot green-dot" />
+                        <span>Processed</span>
+                      </div>
+                    </div>
+
+                    <div className="analytics-chart">
+                      {(documentStats?.daily_activity ?? []).map(
+                        (day) => (
+                          <div
+                            className="analytics-bar-col"
+                            key={day.date}
+                            title={`${day.date} — ${day.uploaded} uploaded, ${day.processed} processed`}
+                          >
+                            <div
+                              className="analytics-bar"
+                              style={{
+                                height: `${(day.uploaded / analyticsChartMax) * 100}%`,
+                              }}
+                            />
+                            <div
+                              className="analytics-bar processed-bar"
+                              style={{
+                                height: `${(day.processed / analyticsChartMax) * 100}%`,
+                              }}
+                            />
+                          </div>
+                        ),
+                      )}
+                    </div>
+
+                    <div className="analytics-labels">
+                      {(documentStats?.daily_activity ?? []).map(
+                        (day, index, days) => (
+                          <div
+                            className="analytics-label"
+                            key={day.date}
+                          >
+                            {index % 5 === 0 ||
+                            index === days.length - 1
+                              ? day.date.slice(8)
+                              : ""}
+                          </div>
+                        ),
+                      )}
+                    </div>
+
+                    {documentStats &&
+                    documentStats.total === 0 ? (
+                      <p className="pt-3 text-sm text-[#778197]">
+                        No documents yet. Uploads and processed
+                        counts will appear here.
+                      </p>
+                    ) : null}
+
+                  </div>
+
+                </div>
+
+                <div className="panel activity-panel">
+
+                  <div className="panel-header">
+                    <div>
+                      <h2>Largest documents</h2>
+                      <p>By extracted word count.</p>
+                    </div>
+                  </div>
+
+                  <div className="activity-list">
+                    {(documentStats?.top_documents_by_words ??
+                      []
+                    ).map((document) => (
+                      <div
+                        className="activity-item"
+                        key={document.id}
+                      >
+                        <div className="activity-icon blue">
+                          <Files size={16} />
+                        </div>
+
+                        <div className="activity-copy">
+                          <strong>{document.filename}</strong>
+                          <span>
+                            {formatCount(document.word_count)}{" "}
+                            words · {document.page_count} page
+                            {document.page_count === 1
+                              ? ""
+                              : "s"}
+                          </span>
+                          <small>{document.status}</small>
+                        </div>
+                      </div>
+                    ))}
+
+                    {documentStats &&
+                    documentStats.top_documents_by_words
+                      .length === 0 ? (
+                      <p>No extracted text yet.</p>
+                    ) : null}
+                  </div>
+
+                </div>
+
+              </div>
+
+              <div className="right-column">
+
+                <div className="panel processing-panel">
+
+                  <div className="panel-header">
+                    <div>
+                      <h2>Extraction methods</h2>
+                      <p>How document text was obtained.</p>
+                    </div>
+                  </div>
+
+                  <div className="px-5 py-4">
+
+                    {analyticsMethodTotal > 0 &&
+                    documentStats ? (
+                      <>
+                        <div className="method-stack">
+                          {documentStats.native_count > 0 ? (
+                            <div
+                              className="method-segment native"
+                              style={{
+                                width: `${(documentStats.native_count / analyticsMethodTotal) * 100}%`,
+                              }}
+                            />
+                          ) : null}
+                          {documentStats.ocr_count > 0 ? (
+                            <div
+                              className="method-segment ocr"
+                              style={{
+                                width: `${(documentStats.ocr_count / analyticsMethodTotal) * 100}%`,
+                              }}
+                            />
+                          ) : null}
+                          {documentStats.mixed_count > 0 ? (
+                            <div
+                              className="method-segment mixed"
+                              style={{
+                                width: `${(documentStats.mixed_count / analyticsMethodTotal) * 100}%`,
+                              }}
+                            />
+                          ) : null}
+                        </div>
+
+                        <div className="processing-breakdown">
+                          <div>
+                            <span className="legend-dot blue-dot" />
+                            <span>Native text</span>
+                            <strong>
+                              {formatCount(
+                                documentStats.native_count,
+                              )}
+                            </strong>
+                          </div>
+                          <div>
+                            <span
+                              className="legend-dot"
+                              style={{ background: "#8b5cf6" }}
+                            />
+                            <span>OCR</span>
+                            <strong>
+                              {formatCount(
+                                documentStats.ocr_count,
+                              )}
+                            </strong>
+                          </div>
+                          <div>
+                            <span
+                              className="legend-dot"
+                              style={{ background: "#f59e0b" }}
+                            />
+                            <span>Mixed</span>
+                            <strong>
+                              {formatCount(
+                                documentStats.mixed_count,
+                              )}
+                            </strong>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <p className="text-sm text-[#778197]">
+                        No processed documents yet.
+                      </p>
+                    )}
+
+                  </div>
+
+                </div>
+
+                <div className="panel processing-panel">
+
+                  <div className="panel-header">
+                    <div>
+                      <h2>Status breakdown</h2>
+                      <p>Current pipeline state.</p>
+                    </div>
+                  </div>
+
+                  <div className="px-5 py-4">
+                    <div className="processing-breakdown">
+                      <div>
+                        <span className="legend-dot green-dot" />
+                        <span>Processed</span>
+                        <strong>
+                          {documentStats
+                            ? formatCount(
+                                documentStats.by_status.processed,
+                              )
+                            : "—"}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="legend-dot orange-dot" />
+                        <span>Failed</span>
+                        <strong>
+                          {documentStats
+                            ? formatCount(
+                                documentStats.by_status.failed,
+                              )
+                            : "—"}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="legend-dot gray-dot" />
+                        <span>Processing</span>
+                        <strong>
+                          {documentStats
+                            ? formatCount(
+                                documentStats.by_status.processing,
+                              )
+                            : "—"}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="legend-dot blue-dot" />
+                        <span>Uploaded</span>
+                        <strong>
+                          {documentStats
+                            ? formatCount(
+                                documentStats.by_status.uploaded,
+                              )
+                            : "—"}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+
+                </div>
+
+              </div>
+
+            </section>
+
+          </div>
+
         ) : (
 
           /* =================================

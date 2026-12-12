@@ -1,5 +1,6 @@
 
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
 from fastapi import (
@@ -299,6 +300,76 @@ async def get_document_stats(
     )
     recent_documents = recent_result.scalars().all()
 
+    # Median is preferred over the mean for processing time: a single
+    # document that waited in the queue (e.g. backfilled at startup)
+    # would otherwise dominate the average.
+    median_processing_seconds = (
+        await db.execute(
+            select(
+                func.percentile_cont(0.5).within_group(
+                    func.extract(
+                        "epoch",
+                        Document.processed_at - Document.created_at,
+                    )
+                )
+            ).where(
+                Document.organization_id == organization_id,
+                Document.status == "processed",
+                Document.processed_at.is_not(None),
+            )
+        )
+    ).scalar()
+
+    start_day = (datetime.now(timezone.utc) - timedelta(days=29)).date()
+    start_datetime = datetime.combine(
+        start_day,
+        datetime.min.time(),
+        tzinfo=timezone.utc,
+    )
+
+    uploaded_by_day: dict[str, int] = {}
+    processed_by_day: dict[str, int] = {}
+
+    for column, target in (
+        (Document.created_at, uploaded_by_day),
+        (Document.processed_at, processed_by_day),
+    ):
+        rows = (
+            await db.execute(
+                select(func.date(column), func.count(Document.id))
+                .where(
+                    Document.organization_id == organization_id,
+                    column >= start_datetime,
+                )
+                .group_by(func.date(column))
+            )
+        ).all()
+        for day, count in rows:
+            target[str(day)] = int(count)
+
+    daily_activity = []
+    for offset in range(30):
+        day = start_day + timedelta(days=offset)
+        key = day.isoformat()
+        daily_activity.append(
+            {
+                "date": key,
+                "uploaded": uploaded_by_day.get(key, 0),
+                "processed": processed_by_day.get(key, 0),
+            }
+        )
+
+    top_result = await db.execute(
+        select(Document)
+        .where(
+            Document.organization_id == organization_id,
+            Document.word_count.is_not(None),
+        )
+        .order_by(Document.word_count.desc())
+        .limit(5)
+    )
+    top_documents = top_result.scalars().all()
+
     return {
         "organization_id": str(organization_id),
         "total": total,
@@ -322,6 +393,22 @@ async def get_document_stats(
             if avg_processing_seconds is not None
             else None
         ),
+        "median_processing_seconds": (
+            round(float(median_processing_seconds), 2)
+            if median_processing_seconds is not None
+            else None
+        ),
+        "daily_activity": daily_activity,
+        "top_documents_by_words": [
+            {
+                "id": str(document.id),
+                "filename": document.filename,
+                "status": document.status,
+                "word_count": document.word_count or 0,
+                "page_count": document.page_count or 0,
+            }
+            for document in top_documents
+        ],
         "recent_documents": [
             {
                 "id": str(document.id),
