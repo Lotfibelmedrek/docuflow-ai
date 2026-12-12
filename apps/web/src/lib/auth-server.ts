@@ -238,7 +238,48 @@ export async function forwardAuthPost(
 export type BackendCallResult = {
   status: number;
   payload: unknown;
+  /**
+   * Set when the access token was rotated during this call. Routes
+   * must persist it via setSessionCookies so the browser keeps the
+   * new refresh token; without it the next refresh presents a
+   * rotated-out token and the backend revokes the session.
+   */
+  sessionPayload?: SessionPayload | null;
 };
+
+type RefreshAttempt =
+  | { kind: "refreshed"; payload: SessionPayload }
+  | { kind: "in_progress" }
+  | { kind: "unavailable" }
+  | { kind: "invalid" };
+
+async function attemptRefresh(
+  refreshToken: string | undefined,
+): Promise<RefreshAttempt> {
+  if (!refreshToken) {
+    return { kind: "invalid" };
+  }
+
+  const result = await refreshBackendSession(refreshToken);
+
+  if (result.ok) {
+    return { kind: "refreshed", payload: result.payload };
+  }
+
+  if (result.status === 409) {
+    return { kind: "in_progress" };
+  }
+
+  if (
+    result.status === 400 ||
+    result.status === 401 ||
+    result.status === 403
+  ) {
+    return { kind: "invalid" };
+  }
+
+  return { kind: "unavailable" };
+}
 
 export async function forwardBackendCall(
   request: NextRequest,
@@ -247,17 +288,6 @@ export async function forwardBackendCall(
 ): Promise<BackendCallResult> {
   const accessToken = request.cookies.get(SESSION_COOKIE)?.value;
   const refreshToken = request.cookies.get(REFRESH_COOKIE)?.value;
-
-  let token = accessToken;
-  const shouldRefresh = !token && Boolean(refreshToken);
-
-  if (shouldRefresh && refreshToken) {
-    const result = await refreshBackendSession(refreshToken);
-
-    if (result.ok) {
-      token = result.payload.access_token;
-    }
-  }
 
   const headers: Record<string, string> = {
     ...forwardedRequestHeaders(request),
@@ -288,51 +318,51 @@ export async function forwardBackendCall(
     return { status: backendResponse.status, payload };
   };
 
-  let outcome = await send(token ?? null);
+  const outcome = await send(accessToken ?? null);
 
-  // When an access token had to be rotated during this request and the
-  // backend still answers 401, retry once with the freshly rotated token.
-  if (
-    shouldRefresh &&
-    token &&
-    token !== accessToken &&
-    outcome.status === 401
-  ) {
-    const retry = await send(token);
+  if (outcome.status !== 401) {
+    return outcome;
+  }
 
-    if (retry.status !== 401) {
-      outcome = retry;
-    }
+  // The access token expired (or was absent): rotate it once via the
+  // refresh token and retry, instead of surfacing a 401 that makes
+  // callers wipe both session cookies — including the still-valid
+  // refresh token — and log the user out.
+  const refresh = await attemptRefresh(refreshToken);
+
+  if (refresh.kind === "in_progress") {
+    return {
+      status: 409,
+      payload: {
+        detail:
+          "Refresh token rotation already in progress. Please retry.",
+      },
+    };
+  }
+
+  if (refresh.kind === "unavailable") {
+    return {
+      status: 503,
+      payload: { detail: "Authentication service is unavailable." },
+    };
+  }
+
+  if (refresh.kind === "refreshed") {
+    const retry = await send(refresh.payload.access_token);
+
+    return { ...retry, sessionPayload: refresh.payload };
   }
 
   return outcome;
 }
 
-async function resolveAccessToken(
-  request: NextRequest,
-): Promise<string | null> {
-  const accessToken = request.cookies.get(SESSION_COOKIE)?.value;
-
-  if (accessToken) {
-    return accessToken;
-  }
-
-  const refreshToken = request.cookies.get(REFRESH_COOKIE)?.value;
-
-  if (!refreshToken) {
-    return null;
-  }
-
-  const result = await refreshBackendSession(refreshToken);
-
-  return result.ok ? result.payload.access_token : null;
-}
 
 export async function forwardBackendMultipart(
   request: NextRequest,
   endpoint: string,
 ): Promise<BackendCallResult> {
-  const token = await resolveAccessToken(request);
+  const accessToken = request.cookies.get(SESSION_COOKIE)?.value;
+  const refreshToken = request.cookies.get(REFRESH_COOKIE)?.value;
 
   let formData: FormData;
 
@@ -345,12 +375,12 @@ export async function forwardBackendMultipart(
     };
   }
 
-  try {
+  const send = async (bearer: string | null) => {
     const backendResponse = await fetch(getBackendUrl(endpoint), {
       method: "POST",
       headers: {
         ...forwardedRequestHeaders(request),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
       },
       body: formData,
       cache: "no-store",
@@ -361,6 +391,41 @@ export async function forwardBackendMultipart(
       .catch(() => null);
 
     return { status: backendResponse.status, payload };
+  };
+
+  try {
+    const outcome = await send(accessToken ?? null);
+
+    if (outcome.status !== 401) {
+      return outcome;
+    }
+
+    const refresh = await attemptRefresh(refreshToken);
+
+    if (refresh.kind === "refreshed") {
+      const retry = await send(refresh.payload.access_token);
+
+      return { ...retry, sessionPayload: refresh.payload };
+    }
+
+    if (refresh.kind === "in_progress") {
+      return {
+        status: 409,
+        payload: {
+          detail:
+            "Refresh token rotation already in progress. Please retry.",
+        },
+      };
+    }
+
+    if (refresh.kind === "unavailable") {
+      return {
+        status: 503,
+        payload: { detail: "Document service is unavailable." },
+      };
+    }
+
+    return outcome;
   } catch {
     return {
       status: 503,
@@ -372,15 +437,20 @@ export async function forwardBackendMultipart(
 export async function forwardBackendRedirect(
   request: NextRequest,
   endpoint: string,
-): Promise<{ status: number; location: string | null }> {
-  const token = await resolveAccessToken(request);
+): Promise<{
+  status: number;
+  location: string | null;
+  sessionPayload?: SessionPayload | null;
+}> {
+  const accessToken = request.cookies.get(SESSION_COOKIE)?.value;
+  const refreshToken = request.cookies.get(REFRESH_COOKIE)?.value;
 
-  try {
+  const send = async (bearer: string | null) => {
     const backendResponse = await fetch(getBackendUrl(endpoint), {
       method: "GET",
       headers: {
         ...forwardedRequestHeaders(request),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
       },
       // The backend answers with a presigned storage URL. Do not follow
       // it here, or the BFF would download the whole file.
@@ -392,11 +462,36 @@ export async function forwardBackendRedirect(
       status: backendResponse.status,
       location: backendResponse.headers.get("location"),
     };
+  };
+
+  try {
+    const outcome = await send(accessToken ?? null);
+
+    if (outcome.status !== 401) {
+      return outcome;
+    }
+
+    const refresh = await attemptRefresh(refreshToken);
+
+    if (refresh.kind === "refreshed") {
+      const retry = await send(refresh.payload.access_token);
+
+      return { ...retry, sessionPayload: refresh.payload };
+    }
+
+    if (refresh.kind === "in_progress") {
+      return { status: 409, location: null };
+    }
+
+    if (refresh.kind === "unavailable") {
+      return { status: 503, location: null };
+    }
+
+    return outcome;
   } catch {
     return { status: 503, location: null };
   }
 }
-
 const refreshInFlight = new Map<string, Promise<RefreshResult>>();
 
 async function performRefresh(

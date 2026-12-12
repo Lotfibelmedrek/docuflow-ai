@@ -73,29 +73,70 @@ export async function GET(request: NextRequest) {
       return invalidSession();
     }
 
-    const response = await fetch(
-      getBackendUrl("/api/v1/auth/sessions"),
-      {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
+    const fetchSessions = async (token: string) => {
+      const backendResponse = await fetch(
+        getBackendUrl("/api/v1/auth/sessions"),
+        {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+          cache: "no-store",
         },
-        cache: "no-store",
-      },
-    );
+      );
 
-    const payload: unknown = await response.json().catch(() => null);
+      const payload: unknown = await backendResponse
+        .json()
+        .catch(() => null);
+
+      return { status: backendResponse.status, payload };
+    };
+
+    let result = await fetchSessions(accessToken);
+
+    if (result.status === 401 && refreshToken && !refreshed) {
+      const refreshResult =
+        await refreshBackendSession(refreshToken);
+
+      if (!refreshResult.ok) {
+        if (refreshResult.status === 409) {
+          const response = NextResponse.json(
+            {
+              detail:
+                "Refresh token rotation already in progress. Please retry.",
+            },
+            { status: 409 },
+          );
+
+          return noStore(response);
+        }
+
+        if (
+          refreshResult.status === 400 ||
+          refreshResult.status === 401 ||
+          refreshResult.status === 403
+        ) {
+          return invalidSession();
+        }
+
+        return unavailable();
+      }
+
+      refreshed = refreshResult.payload;
+      accessToken = refreshed.access_token;
+      result = await fetchSessions(accessToken);
+    }
 
     const nextResponse = NextResponse.json(
-      payload ?? { detail: "Invalid backend response." },
-      { status: response.status },
+      result.payload ?? { detail: "Invalid backend response." },
+      { status: result.status },
     );
 
-    if (refreshed) {
+    if (refreshed && result.status !== 401) {
       setSessionCookies(nextResponse, refreshed);
     }
 
-    if (response.status === 401) {
+    if (result.status === 401) {
       clearSessionCookies(nextResponse);
     }
 

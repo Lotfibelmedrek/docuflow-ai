@@ -5,6 +5,7 @@ import {
   forwardBackendRedirect,
   isSameOriginRequest,
   noStore,
+  setSessionCookies,
 } from "@/lib/auth-server";
 
 type RouteContext = {
@@ -46,15 +47,25 @@ export async function GET(
   );
 
   if (result.location) {
-    return noStore(
-      NextResponse.redirect(result.location, { status: 307 }),
-    );
+    const response = NextResponse.redirect(result.location, {
+      status: 307,
+    });
+
+    if (result.sessionPayload) {
+      setSessionCookies(response, result.sessionPayload);
+    }
+
+    return noStore(response);
   }
 
   const response = NextResponse.json(
     { detail: "Document download is unavailable." },
     { status: result.status || 502 },
   );
+
+  if (result.sessionPayload && result.status !== 401) {
+    setSessionCookies(response, result.sessionPayload);
+  }
 
   if (result.status === 401) {
     clearSessionCookies(response);

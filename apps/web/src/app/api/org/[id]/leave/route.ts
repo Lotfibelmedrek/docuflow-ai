@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import {
   clearSessionCookies,
+  setSessionCookies,
   forwardBackendCall,
   isSameOriginRequest,
   noStore,
@@ -36,6 +37,10 @@ export async function POST(
     result.payload ?? { detail: "Invalid backend response." },
     { status: result.status },
   );
+
+  if (result.sessionPayload && result.status !== 401) {
+    setSessionCookies(response, result.sessionPayload);
+  }
 
   if (result.status === 401) {
     clearSessionCookies(response);

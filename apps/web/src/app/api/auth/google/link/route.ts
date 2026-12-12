@@ -5,6 +5,7 @@ import {
   forwardBackendCall,
   isSameOriginRequest,
   noStore,
+  setSessionCookies,
 } from "@/lib/auth-server";
 
 export async function POST(request: NextRequest) {
@@ -35,13 +36,23 @@ export async function POST(request: NextRequest) {
   );
 
   if (result.status === 204) {
-    return noStore(new NextResponse(null, { status: 204 }));
+    const response = new NextResponse(null, { status: 204 });
+
+    if (result.sessionPayload) {
+      setSessionCookies(response, result.sessionPayload);
+    }
+
+    return noStore(response);
   }
 
   const response = NextResponse.json(
     result.payload ?? { detail: "Invalid backend response." },
     { status: result.status },
   );
+
+  if (result.sessionPayload && result.status !== 401) {
+    setSessionCookies(response, result.sessionPayload);
+  }
 
   if (result.status === 401) {
     clearSessionCookies(response);
