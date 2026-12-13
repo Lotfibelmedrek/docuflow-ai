@@ -27,6 +27,25 @@ same `DOCUFLOW_PROXY_SECRET` so both proxies agree.
 5. Serve the app behind HTTPS; HSTS is enabled automatically in production.
 6. Configure `SMTP_HOST` so verification and reset emails are delivered.
 
+Status as of 2026-12-13 (local development environment):
+
+- Items 1–3 are done and verified locally: PostgreSQL password rotated
+  (`ALTER USER`), MinIO root password rotated without data loss, the API
+  no longer uses MinIO root credentials — it authenticates as the
+  dedicated `docuflow-api` user whose policy is limited to the documents
+  bucket — and `JWT_SECRET_KEY` / `DOCUFLOW_PROXY_SECRET` were regenerated
+  (the proxy secret is set identically in the root `.env` and
+  `apps/web/.env.local`). Existing access tokens were invalidated by the
+  JWT rotation; refresh sessions survive it.
+- Item 4 is deferred to the production database: locally PostgreSQL only
+  listens on `127.0.0.1` (compose port binding), so traffic never leaves
+  the machine. Enable TLS at the managed database / deployment layer.
+- Item 5 depends on the production domain and reverse proxy.
+- Item 6 still uses Mailpit locally; set real `SMTP_*` values (with
+  `SMTP_USE_TLS=true`) for the deployed environment, and set `AI_API_KEY`
+  (see `.env.example`) only if LLM answers are wanted — without it the
+  assistant uses extractive search.
+
 ## Google Sign-In
 
 Authorize the exact frontend origins in Google Cloud Console
