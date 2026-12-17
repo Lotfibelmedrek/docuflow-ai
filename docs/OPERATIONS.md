@@ -148,6 +148,15 @@ example `unauthorized`, `forbidden`, `not_found`, `validation_error`,
 `conflict`, `rate_limited`, `internal_error`) and `request_id`. Unhandled
 exceptions return a generic `500` body without internal details.
 
+## Tests
+
+- Unit/API tests: `python -m unittest discover -s tests` (137 tests).
+- Integration tests: `python -m pytest -q tests_integration`. The conftest
+  creates a temporary `docuflow_it_*` PostgreSQL database, applies Alembic
+  migrations, runs async `httpx` requests through the ASGI app, and drops the
+  database at session end. The suite covers the cross-tenant matrix, role
+  enforcement, review locking and signed download redirects.
+
 ## Durable document processing
 
 Uploads and reprocess requests enqueue a row in `processing_jobs` instead of

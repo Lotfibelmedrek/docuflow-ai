@@ -65,7 +65,7 @@ jobs:
         run: python -m pip_audit -r requirements.txt
 
       - name: Lint (ruff)
-        run: python -m ruff check app tests
+        run: python -m ruff check app tests tests_integration
 
       - name: Check migrations
         run: |
@@ -77,6 +77,9 @@ jobs:
 
       - name: Run tests
         run: python -m unittest discover -s tests -v
+
+      - name: Run integration tests
+        run: python -m pytest -q tests_integration
 
   frontend:
     name: Frontend (Next.js)

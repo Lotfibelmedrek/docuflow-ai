@@ -904,7 +904,7 @@ replacement is proposed.
 ## 18. Progress log (update at each phase)
 
 ```
-Phase 1  [x] 1.1 [x] 1.2 [x] 1.3 [x] 1.4 [x] 1.5 [x] 1.6 [x] 1.7 [~] 1.8
+Phase 1  [x] 1.1 [x] 1.2 [x] 1.3 [x] 1.4 [x] 1.5 [x] 1.6 [x] 1.7 [x] 1.8
 Phase 2  [x] 2.1 [~] 2.2 [ ] 2.3 [ ] 2.4 [ ] 2.5 [ ] 2.6 [~] 2.7
 Phase 3  [x] 3.1 [~] 3.2 [x] 3.3 [x] 3.4 [~] 3.5 [x] 3.6
 Phase 4  [x] 4.1 [x] 4.2 [x] 4.3 [x] 4.4 [x] 4.5 [x] 4.6 [x] 4.7 [x] 4.8
@@ -1054,6 +1054,14 @@ Verified with 137 backend tests, `compileall`, `alembic check` (head
   for secret scan, `pip-audit`, ruff and existing migration/compile/test/lint/
   build checks. Local ruff clean; pip-audit reported no known vulnerabilities;
   secret scan clean.
+- **1.8** integration harness: `pytest` + `pytest-asyncio` + async `httpx`
+  ASGITransport against an ephemeral PostgreSQL database created/migrated per
+  session and dropped afterwards (`tests_integration/conftest.py`), with
+  cross-tenant 403 matrix for all org-scoped document/job/review/org endpoints,
+  401 without auth, viewer read-only checks, review optimistic locking, signed
+  download redirect and tenant isolation of listings/stats/queue/jobs
+  (26 integration tests). CI runs unittest + integration suites and ruff over
+  `app tests tests_integration`.
 
 
 ---
