@@ -1,5 +1,6 @@
 import asyncio
 import io
+import math
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -27,6 +28,11 @@ PDF_OCR_DPI = 200
 # Below this many characters a page is treated as scanned (no real text
 # layer) and routed to OCR instead.
 MIN_NATIVE_TEXT_PER_PAGE = 40
+MAX_IMAGE_DIMENSION = 16_000
+
+
+class ProcessingLimitError(ValueError):
+    """A safe, user-presentable extraction limit violation."""
 
 
 @dataclass
@@ -76,10 +82,33 @@ def extract_image_text(content: bytes) -> str:
     """Run OCR over raw JPEG/PNG bytes and return the recognized text."""
 
     import numpy as np
-    from PIL import Image
+    from PIL import Image, ImageOps
 
-    with Image.open(io.BytesIO(content)) as image:
-        array = np.array(image.convert("RGB"))
+    try:
+        with Image.open(io.BytesIO(content)) as image:
+            width, height = image.size
+
+            if (
+                width <= 0
+                or height <= 0
+                or width > MAX_IMAGE_DIMENSION
+                or height > MAX_IMAGE_DIMENSION
+                or width * height > settings.image_max_pixels
+            ):
+                raise ProcessingLimitError(
+                    "Image dimensions exceed processing limits"
+                )
+
+            # Apply EXIF orientation before OCR; phone photos otherwise
+            # arrive rotated and OCR quality collapses.
+            image = ImageOps.exif_transpose(image)
+            array = np.array(image.convert("RGB"))
+    except ProcessingLimitError:
+        raise
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise ProcessingLimitError(
+            "Image dimensions exceed processing limits"
+        ) from exc
 
     return _ocr_numpy_image(array)
 
@@ -97,6 +126,11 @@ def extract_pdf_text(content: bytes) -> ExtractionResult:
     with pymupdf.open(stream=content, filetype="pdf") as doc:
         page_count = doc.page_count
 
+        if page_count > max(1, settings.pdf_max_pages):
+            raise ProcessingLimitError(
+                f"PDF exceeds the {settings.pdf_max_pages}-page limit"
+            )
+
         for index in range(page_count):
             page = doc[index]
             native_text = page.get_text().strip()
@@ -105,6 +139,21 @@ def extract_pdf_text(content: bytes) -> ExtractionResult:
                 page_text = native_text
                 used_native = True
             elif index < MAX_OCR_PAGES:
+                width = page.rect.width
+                height = page.rect.height
+                scale = PDF_OCR_DPI / 72
+                pixels = width * height * scale * scale
+
+                if (
+                    width <= 0
+                    or height <= 0
+                    or not math.isfinite(pixels)
+                    or pixels > settings.pdf_page_max_pixels
+                ):
+                    raise ProcessingLimitError(
+                        f"Page {index + 1} exceeds the OCR size limit"
+                    )
+
                 rendered = page.get_pixmap(dpi=PDF_OCR_DPI).tobytes("png")
                 page_text = extract_image_text(rendered)
                 used_ocr = True
@@ -220,6 +269,36 @@ def _download_document_bytes(storage_key: str) -> bytes:
     return response["Body"].read()
 
 
+async def load_and_extract_document(
+    storage_key: str,
+    content_type: str,
+) -> tuple[bytes, ExtractionResult]:
+    """Download the stored object and extract text (run in worker threads)."""
+
+    data = await run_in_threadpool(_download_document_bytes, storage_key)
+    extracted = await run_in_threadpool(
+        extract_document_text,
+        data,
+        content_type,
+    )
+    return data, extracted
+
+
+def processing_error_message(exc: BaseException) -> str:
+    """Translate an extraction exception into a stored, presentable error."""
+
+    if isinstance(exc, ProcessingLimitError):
+        return str(exc)[:300]
+
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return (
+            "Processing exceeded the "
+            f"{settings.processing_timeout_seconds}s time limit"
+        )
+
+    return f"{type(exc).__name__}: {exc}"[:1000]
+
+
 async def process_document(document_id: uuid.UUID) -> None:
     """Extract a document's text and move it uploaded -> processed/failed."""
 
@@ -238,19 +317,17 @@ async def process_document(document_id: uuid.UUID) -> None:
         organization_id = document.organization_id
         uploaded_by = document.uploaded_by
 
+    error_message: str | None = None
+
     try:
-        content = await run_in_threadpool(
-            _download_document_bytes,
-            storage_key,
-        )
-        result = await run_in_threadpool(
-            extract_document_text,
-            content,
-            content_type,
+        content, result = await asyncio.wait_for(
+            load_and_extract_document(storage_key, content_type),
+            timeout=max(1, settings.processing_timeout_seconds),
         )
     except Exception as exc:
-        error_message = f"{type(exc).__name__}: {exc}"[:1000]
+        error_message = processing_error_message(exc)
 
+    if error_message is not None:
         async with AsyncSessionLocal() as db:
             document = await db.get(Document, document_id)
 

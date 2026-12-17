@@ -906,7 +906,7 @@ replacement is proposed.
 ```
 Phase 1  [x] 1.1 [x] 1.2 [~] 1.3 [x] 1.4 [x] 1.5 [x] 1.6 [ ] 1.7 [~] 1.8
 Phase 2  [x] 2.1 [~] 2.2 [ ] 2.3 [ ] 2.4 [ ] 2.5 [ ] 2.6 [~] 2.7
-Phase 3  [x] 3.1 [~] 3.2 [x] 3.3 [~] 3.4 [~] 3.5 [ ] 3.6
+Phase 3  [x] 3.1 [~] 3.2 [x] 3.3 [x] 3.4 [~] 3.5 [ ] 3.6
 Phase 4  [x] 4.1 [x] 4.2 [x] 4.3 [x] 4.4 [x] 4.5 [x] 4.6 [x] 4.7 [x] 4.8
 Phase 5  [ ] queue [ ] review UI [ ] edit [ ] approve/reject [ ] history
 Phase 6  [ ] chunk [ ] embed [ ] vector index [ ] hybrid retrieval [ ] citations [ ] injection tests [ ] eval
@@ -949,8 +949,11 @@ calls against the running stack.
   reprocess; cancellation endpoint not implemented. Verified: corrupt PDF
   → job `queued` attempt 1, document retried; real PDF → job
   `succeeded`.
-- **3.4 partial** OCR page cap and text cap; per-file timeouts and
-  dimension limits still open.
+- **3.4** PDF max-page cap (100), OCR page pixel guard (25M px at 200 DPI,
+  rejects before rasterizing), image dimension/pixel guard (16,000 px and
+  20M px) with EXIF orientation, and a `PROCESSING_TIMEOUT_SECONDS` wrapper
+  around download + extraction. Limit/timeout errors are stored as clean
+  messages; tests cover each guard and the timeout wrapper.
 - **3.5 partial** `GET /jobs` exposes counts/history; processing page not
   migrated yet.
 - **4.1** FR/EN/AR detection stored on documents; RTL normalization still

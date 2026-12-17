@@ -64,6 +64,13 @@ class Settings(BaseSettings):
     processing_worker_poll_seconds: float = 2.0
     processing_worker_enabled: bool = True
 
+    # Extraction safety limits: oversized or pathological inputs fail
+    # cleanly instead of exhausting memory or worker slots.
+    processing_timeout_seconds: int = 120
+    pdf_max_pages: int = 100
+    pdf_page_max_pixels: int = 25_000_000
+    image_max_pixels: int = 20_000_000
+
     # Comma-separated list of allowed browser origins for the API.
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 

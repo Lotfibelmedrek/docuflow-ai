@@ -1,7 +1,10 @@
+import asyncio
 import io
+import time
 import unittest
 import uuid
 from datetime import datetime, timezone
+from unittest.mock import patch
 
 try:
     import pymupdf
@@ -15,11 +18,16 @@ except ImportError:  # pragma: no cover - environment without Pillow
 
 from app.api.v1.documents import serialize_document
 from app.models.document import Document
+from app.core.config import settings
 from app.services.document_processing import (
+    MAX_IMAGE_DIMENSION,
+    ProcessingLimitError,
     attach_field_provenance,
     extract_document_text,
     extract_image_text,
     extract_pdf_text,
+    load_and_extract_document,
+    processing_error_message,
 )
 from app.services.document_intelligence import (
     analyze_document_deterministic,
@@ -127,6 +135,88 @@ class ImageOcrTests(unittest.TestCase):
         text = extract_image_text(content)
 
         self.assertIn("1234", text)
+
+
+class ProcessingLimitTests(unittest.TestCase):
+    def setUp(self):
+        if pymupdf is None:
+            self.skipTest("PyMuPDF is not installed")
+
+    def test_pdf_over_page_limit_fails_cleanly(self):
+        doc = pymupdf.open()
+
+        for _ in range(settings.pdf_max_pages + 1):
+            doc.new_page()
+
+        content = doc.tobytes()
+        doc.close()
+
+        with self.assertRaises(ProcessingLimitError) as context:
+            extract_pdf_text(content)
+
+        self.assertIn(f"{settings.pdf_max_pages}-page limit", str(context.exception))
+
+    def test_oversized_pdf_page_is_rejected_before_rendering(self):
+        doc = pymupdf.open()
+        doc.new_page(width=6000, height=6000)
+        content = doc.tobytes()
+        doc.close()
+
+        with self.assertRaises(ProcessingLimitError) as context:
+            extract_pdf_text(content)
+
+        self.assertIn("OCR size limit", str(context.exception))
+
+    def test_oversized_image_is_rejected_before_ocr(self):
+        if Image is None:
+            self.skipTest("Pillow is not installed")
+
+        image = Image.new("L", (MAX_IMAGE_DIMENSION + 1, 8), color=255)
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+
+        with self.assertRaises(ProcessingLimitError):
+            extract_image_text(buffer.getvalue())
+
+
+class ExtractionTimeoutTests(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_extraction_times_out(self):
+        def slow_extract(*args, **kwargs):
+            time.sleep(0.4)
+            raise AssertionError("should have timed out first")
+
+        with (
+            patch(
+                "app.services.document_processing._download_document_bytes",
+                return_value=b"data",
+            ),
+            patch(
+                "app.services.document_processing.extract_document_text",
+                side_effect=slow_extract,
+            ),
+        ):
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    load_and_extract_document(
+                        "org/doc.pdf",
+                        "application/pdf",
+                    ),
+                    timeout=0.05,
+                )
+
+    async def test_error_messages_are_presentable(self):
+        self.assertEqual(
+            processing_error_message(ProcessingLimitError("PDF too large")),
+            "PDF too large",
+        )
+        self.assertIn(
+            "time limit",
+            processing_error_message(asyncio.TimeoutError()),
+        )
+        self.assertIn(
+            "ValueError",
+            processing_error_message(ValueError("bad input")),
+        )
 
 
 class DispatchTests(unittest.TestCase):

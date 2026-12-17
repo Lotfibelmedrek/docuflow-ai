@@ -158,6 +158,27 @@ history; raw error details are only returned to owners/admins.
 `processing_jobs` keeps a partial unique index on `(document_id)` for
 `queued`/`running` rows, which prevents duplicate extraction of one document.
 
+## Processing limits and timeouts
+
+Extraction guards run in `document_processing.py` and fail cleanly with a
+stored, presentable error instead of exhausting memory or worker slots:
+
+- `PROCESSING_TIMEOUT_SECONDS` (default 120): download + extraction must
+  finish within this budget. The in-process worker cannot kill a Python
+  thread already running PyMuPDF/OCR; a timed-out attempt is marked failed
+  and retried by the job rules. Page/pixel caps are the primary protection.
+- `PDF_MAX_PAGES` (default 100): PDFs with more pages are rejected before
+  any rendering.
+- `PDF_PAGE_MAX_PIXELS` (default 25,000,000): before OCR-rendering a page at
+  200 DPI, its pixel area must fit the cap (a 6000×6000 pt page is rejected
+  without allocating the raster).
+- `IMAGE_MAX_PIXELS` (default 20,000,000) and 16,000 px per dimension for
+  JPEG/PNG uploads; EXIF orientation is applied before OCR.
+
+Limit errors are safe to show to owners/admins; other roles still see the
+generic masked error. Tests cover each guard and the timeout wrapper
+(`tests/test_document_processing.py`).
+
 ## Document intelligence and review
 
 Once extraction succeeds, the pipeline stores `document_type`, `language`,
