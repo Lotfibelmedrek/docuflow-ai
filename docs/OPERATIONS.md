@@ -161,20 +161,34 @@ history; raw error details are only returned to owners/admins.
 ## Document intelligence and review
 
 Once extraction succeeds, the pipeline stores `document_type`, `language`,
-`classification_confidence` and `structured_data` (JSONB). The default
+`classification_confidence`, `structured_data`, `extraction_warnings` and
+`field_metadata` (all JSONB except type/language/confidence). The default
 analyzer is deterministic (keyword classification over the header + regex
 extraction of number, dates, amounts, currency, VAT, vendor and customer), so
-it works without an AI provider. When `AI_API_KEY` is set, an OpenAI-compatible
-JSON pass can refine the result; any provider error falls back to the
-deterministic output. Pre-existing processed documents are backfilled at
-startup.
+it works without an AI provider. Generic `other` documents skip business
+field extraction. When `AI_API_KEY` is set, an OpenAI-compatible JSON pass
+can refine the result; any provider error or schema-invalid output falls back
+to the deterministic output. Pre-existing processed documents are backfilled
+at startup.
+
+Extraction output is validated against per-type Pydantic schemas
+(`app/schemas/document_extraction.py`: invoice, purchase_order, quote,
+receipt, contract, other, including line items and contract parties). Unknown
+fields, unsupported currencies or invalid dates/amounts are rejected; nullable
+fields are omitted rather than invented. Cross-field checks record warnings
+without rewriting values: `subtotal + tax != total`, line-item sum mismatch,
+date ordering (`issue_date` > `due_date`/`valid_until`, contract effective >
+termination), missing currency and missing total (`extraction_warnings`).
+`field_metadata` records each field's source (`rule`, `llm` or `human`) and a
+confidence score; human edits are stamped `human` / `1.0`.
 
 Human review is independent from extraction status:
 
 - `POST /api/v1/documents/{id}/validate` sets `validation_status`
   (`unvalidated` / `validated` / `rejected`).
-- `PATCH /api/v1/documents/{id}/structured-data` merges corrected fields and
-  can change `document_type`.
+- `PATCH /api/v1/documents/{id}/structured-data` validates and merges corrected
+  fields (schema-invalid payloads return `422` with field locations) and can
+  change `document_type`; warnings are recomputed after each edit.
 - Both require owner/admin/operator/reviewer; viewers receive `403`.
 - Every change is audited.
 
@@ -186,6 +200,7 @@ Additive migrations only. Current chain after `f45e7a982c96`:
 30240ddd4838  add rate limit counters
 514a42f5aeda  add processing jobs
 2d4ef15c81b8  add document intelligence fields
+6d6e488f2785  add extraction warnings and field metadata
 ```
 
 Run `alembic upgrade head` after pulling; `alembic check` must report no new

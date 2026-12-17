@@ -17,6 +17,18 @@ export type DocumentValidationStatus =
   | "validated"
   | "rejected";
 
+export type ExtractionWarning = {
+  code: string;
+  severity: string;
+  fields: string[];
+  message: string;
+};
+
+export type FieldMetadata = {
+  source: string;
+  confidence: number;
+};
+
 export type ApiDocument = {
   id: string;
   organization_id: string;
@@ -33,6 +45,8 @@ export type ApiDocument = {
   language: string | null;
   classification_confidence: number | null;
   structured_data: Record<string, unknown> | null;
+  extraction_warnings: ExtractionWarning[] | null;
+  field_metadata: Record<string, FieldMetadata> | null;
   validation_status: DocumentValidationStatus;
   validated_by: string | null;
   validated_at: string | null;

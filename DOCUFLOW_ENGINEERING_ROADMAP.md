@@ -907,7 +907,7 @@ replacement is proposed.
 Phase 1  [x] 1.1 [x] 1.2 [~] 1.3 [x] 1.4 [x] 1.5 [x] 1.6 [ ] 1.7 [~] 1.8
 Phase 2  [x] 2.1 [~] 2.2 [ ] 2.3 [ ] 2.4 [ ] 2.5 [ ] 2.6 [~] 2.7
 Phase 3  [x] 3.1 [~] 3.2 [x] 3.3 [~] 3.4 [~] 3.5 [ ] 3.6
-Phase 4  [x] 4.1 [x] 4.2 [~] 4.3 [~] 4.4 [ ] 4.5 [~] 4.6 [ ] 4.7 [~] 4.8
+Phase 4  [x] 4.1 [x] 4.2 [x] 4.3 [x] 4.4 [x] 4.5 [x] 4.6 [ ] 4.7 [~] 4.8
 Phase 5  [ ] queue [ ] review UI [ ] edit [ ] approve/reject [ ] history
 Phase 6  [ ] chunk [ ] embed [ ] vector index [ ] hybrid retrieval [ ] citations [ ] injection tests [ ] eval
 Phase 7  [ ] invoices [ ] suppliers [ ] overdue [ ] confidence [ ] workload [ ] export
@@ -957,17 +957,30 @@ calls against the running stack.
   open.
 - **4.2** keyword classification with confidence, header-limited and
   whole-word matching; backfill for pre-existing documents.
-- **4.3/4.4 partial** rule-based extraction (number, dates, totals,
-  currency, VAT, vendor, customer) with an opt-in LLM JSON pass and
-  deterministic fallback. Pydantic per-type schemas, line items and
-  subtotal/tax validation still open.
-- **4.6 partial** classification confidence exposed; per-field confidence
-  and provenance open.
-- **4.8 partial** unit fixtures for FR invoice/EN/AR and field assertions;
-  precision/recall reporting open.
+- **4.3/4.4** rule-based extraction (number, dates, totals, currency, VAT,
+  vendor, customer) with an opt-in LLM JSON pass and deterministic fallback.
+  Per-type Pydantic schemas (`app/schemas/document_extraction.py`) for
+  invoice, purchase_order, quote, receipt, contract and other, including
+  line items and contract parties; schema-invalid extraction or PATCH payloads
+  are rejected (`422`), nullable fields are omitted, and `other` documents skip
+  business field extraction. Fixed false-positive document numbers from
+  keyword prefixes (`Recurrent Neural` → `eural`).
+- **4.5** cross-field validation warnings (subtotal+tax vs total, line-item
+  sums, date order, missing currency/total) stored in `extraction_warnings`
+  and recomputed on human edits; conflicts are flagged, never silently fixed.
+- **4.6** field-level confidence and provenance in `field_metadata` (`rule` /
+  `llm` / `human` sources); exposed on every document response. Page/bbox
+  provenance is 4.7.
+- **4.8 partial** unit fixtures for FR invoice/EN/AR and field assertions,
+  plus schema/validation suite (`tests/test_extraction_schema.py`); golden
+  files with precision/recall reporting still open.
 - New endpoints: `POST /documents/{id}/validate`,
   `PATCH /documents/{id}/structured-data`, `GET /jobs` (all org-scoped).
   Viewer role verified to receive `403` on review endpoints.
+- Verified after this increment: 104 backend tests, `compileall`, `alembic
+  check` (no drift), live PATCH invalid payloads → `422`, mismatch warning
+  reported then cleared after correction, backfill on the three real
+  documents left `structured_data` empty for `other` types.
 
 
 ---

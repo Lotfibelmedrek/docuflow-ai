@@ -19,7 +19,7 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,10 +42,14 @@ from app.models.document import Document
 from app.models.membership import Membership
 from app.models.user import User
 from app.services.audit_service import record_audit_event
+from app.services.document_qa import ask_about_documents
 from app.services.document_intelligence import (
     SUPPORTED_DOCUMENT_TYPES,
 )
-from app.services.document_qa import ask_about_documents
+from app.schemas.document_extraction import (
+    normalize_structured_data,
+    schema_for,
+)
 from app.services.job_service import (
     enqueue_job,
     requeue_document_job,
@@ -150,6 +154,8 @@ def serialize_document(
         "language": document.language,
         "classification_confidence": document.classification_confidence,
         "structured_data": document.structured_data,
+        "extraction_warnings": document.extraction_warnings,
+        "field_metadata": document.field_metadata,
         "validation_status": document.validation_status,
         "validated_by": (
             str(document.validated_by) if document.validated_by else None
@@ -667,6 +673,8 @@ def document_summary_columns():
         Document.language,
         Document.classification_confidence,
         Document.structured_data,
+        Document.extraction_warnings,
+        Document.field_metadata,
         Document.validation_status,
         Document.validated_by,
         Document.validated_at,
@@ -704,6 +712,8 @@ def serialize_document_row(
         "language": row.language,
         "classification_confidence": row.classification_confidence,
         "structured_data": row.structured_data,
+        "extraction_warnings": row.extraction_warnings,
+        "field_metadata": row.field_metadata,
         "validation_status": row.validation_status,
         "validated_by": (
             str(row.validated_by) if row.validated_by else None
@@ -952,27 +962,74 @@ async def update_structured_data(
                 detail="Unknown document type",
             )
 
-        document.document_type = data.document_type
+    target_type = (
+        data.document_type or document.document_type or "other"
+    )
 
-    if data.structured_data:
+    if data.structured_data or data.document_type is not None:
+        if data.structured_data:
+            try:
+                serialized = json.dumps(data.structured_data)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="structured_data must be JSON serializable",
+                ) from exc
+
+            if len(serialized) > 20_000:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="structured_data is too large",
+                )
+
+        allowed_fields = set(schema_for(target_type).model_fields)
+        existing = {
+            field_name: value
+            for field_name, value in (document.structured_data or {}).items()
+            if field_name in allowed_fields
+        }
+        merged_raw = {**existing, **data.structured_data}
+
         try:
-            serialized = json.dumps(data.structured_data)
-        except (TypeError, ValueError) as exc:
+            normalized, warnings = normalize_structured_data(
+                target_type,
+                merged_raw,
+            )
+        except ValidationError as exc:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="structured_data must be JSON serializable",
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=[
+                    {
+                        "loc": [str(part) for part in error["loc"]],
+                        "msg": error["msg"],
+                        "type": error["type"],
+                    }
+                    for error in exc.errors()
+                ],
             ) from exc
 
-        if len(serialized) > 20_000:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail="structured_data is too large",
-            )
+        document.structured_data = normalized or None
+        document.extraction_warnings = warnings or None
 
-        document.structured_data = {
-            **(document.structured_data or {}),
-            **data.structured_data,
+        metadata = {
+            field_name: dict(value)
+            for field_name, value in (document.field_metadata or {}).items()
+            if field_name in normalized
         }
+
+        for field_name in data.structured_data:
+            if field_name in normalized:
+                metadata[field_name] = {
+                    "source": "human",
+                    "confidence": 1.0,
+                }
+            else:
+                metadata.pop(field_name, None)
+
+        document.field_metadata = metadata or None
+
+    if data.document_type is not None:
+        document.document_type = target_type
 
     await record_audit_event(
         db,

@@ -18,6 +18,9 @@ from dataclasses import dataclass, field
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
+from app.schemas.document_extraction import (
+    normalize_structured_data,
+)
 
 SUPPORTED_DOCUMENT_TYPES = (
     "invoice",
@@ -109,23 +112,25 @@ DATE_PATTERN = re.compile(
 )
 
 NUMBER_PATTERN = re.compile(
-    r"(?:facture|invoice|devis|quote|bon\s+de\s+commande|"
-    r"purchase\s+order|recu|receipt|contrat|contract)"
-    r"[^\n:：]{0,20}?(?:n[°o]?|no\.?|number|#|:)\s*"
+    r"\b(?:facture|invoice|devis|quote|bon\s+de\s+commande|"
+    r"purchase\s+order|re[cç]u|receipt|contrat|contract)\b"
+    r"[^\n:：]{0,20}?"
+    r"(?:(?:n[°o]\.?|number)\s*[:#]?\s*|#\s*|:\s*)"
     r"([A-Z0-9][A-Z0-9._/-]{1,30})",
     re.IGNORECASE,
 )
 
 AMOUNT_PATTERN = re.compile(
-    r"(?P<symbol>€|\$|£)\s*(?P<before>\d[\d\s.,]*)"
-    r"|(?P<after>\d[\d\s.,]*)\s*"
+    r"(?P<symbol>€|\$|£)[^\S\r\n]*(?P<before>\d[\d.,]*(?:[^\S\r\n]\d[\d.,]*)*)"
+    r"|(?P<after>\d[\d.,]*(?:[^\S\r\n]\d[\d.,]*)*)[^\S\r\n]*"
     r"(?P<code>EUR|USD|GBP|MAD|DZD|TND|SAR|AED|€|\$|£)",
     re.IGNORECASE,
 )
 
 TAX_PATTERN = re.compile(
     r"(?:tva|vat|taxe?|gst)\b[^\n\d]{0,15}"
-    r"(\d[\d\s.,]*)\s*(?:%|€|\$|EUR|USD|MAD|DZD|TND)?",
+    r"(\d[\d.,]*(?:[^\S\r\n]\d[\d.,]*)*)[^\S\r\n]*"
+    r"(?:%|€|\$|EUR|USD|MAD|DZD|TND)?",
     re.IGNORECASE,
 )
 
@@ -141,6 +146,26 @@ CUSTOMER_PATTERN = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
+DUE_DATE_LABEL = re.compile(
+    r"(?:due\s+date|date\s+d[’']?[ée]ch[ée]ance|[ée]ch[ée]ance|"
+    r"valid\s+until|valable\s+jusqu[’']au|date\s+de\s+livraison)",
+    re.IGNORECASE,
+)
+
+# Confidence attributed to deterministic rule matches. These estimate
+# match reliability, not ground truth.
+RULE_FIELD_CONFIDENCE: dict[str, float] = {
+    "document_number": 0.85,
+    "issue_date": 0.8,
+    "due_date": 0.8,
+    "total_amount": 0.9,
+    "currency": 0.9,
+    "tax_rate": 0.8,
+    "tax_amount": 0.75,
+    "vendor": 0.85,
+    "customer": 0.85,
+}
+
 
 @dataclass
 class DocumentAnalysis:
@@ -148,6 +173,8 @@ class DocumentAnalysis:
     language: str | None = None
     confidence: float = 0.0
     structured_data: dict = field(default_factory=dict)
+    extraction_warnings: list[dict] = field(default_factory=list)
+    field_metadata: dict[str, dict] = field(default_factory=dict)
     # "deterministic" | "llm"
     source: str = "deterministic"
 
@@ -157,6 +184,8 @@ class DocumentAnalysis:
             "language": self.language,
             "classification_confidence": self.confidence,
             "structured_data": self.structured_data,
+            "extraction_warnings": self.extraction_warnings,
+            "field_metadata": self.field_metadata,
             "analysis_source": self.source,
         }
 
@@ -286,7 +315,7 @@ def classify_document(filename: str, text: str) -> tuple[str, float]:
 
 
 def _parse_amount(raw: str) -> float | None:
-    cleaned = raw.replace(" ", "").replace("\u00a0", "")
+    cleaned = raw.replace(" ", "").replace("\u00a0", "").replace("\u202f", "")
 
     if not cleaned:
         return None
@@ -355,7 +384,7 @@ def extract_structured_fields(
 ) -> dict:
     """Pull the common business fields available in the raw text."""
 
-    if not text:
+    if not text or document_type == "other":
         return {}
 
     data: dict = {}
@@ -368,12 +397,25 @@ def extract_structured_fields(
     dates = DATE_PATTERN.findall(text)
 
     if dates:
-        data["dates"] = list(dict.fromkeys(dates))[:6]
-
-        # The first date is generally the issue date for invoices,
-        # quotes and receipts.
-        if document_type in {"invoice", "quote", "receipt", "purchase_order"}:
+        if document_type == "contract":
+            data["effective_date"] = dates[0]
+        elif document_type in {"invoice", "quote", "receipt", "purchase_order"}:
+            # The first date is generally the issue date.
             data["issue_date"] = dates[0]
+
+    due_label = DUE_DATE_LABEL.search(text)
+
+    if due_label:
+        following = text[due_label.end() : due_label.end() + 50]
+        due_match = DATE_PATTERN.search(following)
+
+        if due_match:
+            if document_type == "quote":
+                data["valid_until"] = due_match.group(1)
+            elif document_type == "purchase_order":
+                data["delivery_date"] = due_match.group(1)
+            else:
+                data["due_date"] = due_match.group(1)
 
     total, currency = _first_amount(text)
 
@@ -406,17 +448,40 @@ def extract_structured_fields(
     return data
 
 
+def _rule_field_metadata(fields: dict) -> dict[str, dict]:
+    return {
+        field_name: {
+            "source": "rule",
+            "confidence": RULE_FIELD_CONFIDENCE.get(field_name, 0.75),
+        }
+        for field_name in fields
+    }
+
+
 def analyze_document_deterministic(
     filename: str,
     text: str,
 ) -> DocumentAnalysis:
     document_type, confidence = classify_document(filename, text)
+    raw_fields = extract_structured_fields(text, document_type)
+
+    try:
+        structured, warnings = normalize_structured_data(
+            document_type,
+            raw_fields,
+        )
+    except Exception:
+        # Deterministic extraction is trusted, but never let an
+        # unexpected value break the processing pipeline.
+        structured, warnings = {}, []
 
     return DocumentAnalysis(
         document_type=document_type,
         language=detect_language(text),
         confidence=confidence,
-        structured_data=extract_structured_fields(text, document_type),
+        structured_data=structured,
+        extraction_warnings=warnings,
+        field_metadata=_rule_field_metadata(structured),
         source="deterministic",
     )
 
@@ -511,11 +576,36 @@ def _merge_llm_result(
 
     merged = {**baseline.structured_data, **structured}
 
+    try:
+        normalized, warnings = normalize_structured_data(
+            document_type,
+            merged,
+        )
+    except Exception:
+        # The provider produced fields that fail the type schema:
+        # keep the validated deterministic extraction untouched.
+        return baseline
+
+    metadata = {
+        field_name: dict(value)
+        for field_name, value in baseline.field_metadata.items()
+        if field_name in normalized
+    }
+
+    for field_name in structured:
+        if field_name in normalized:
+            metadata[field_name] = {
+                "source": "llm",
+                "confidence": 0.8,
+            }
+
     return DocumentAnalysis(
         document_type=document_type,
         language=language,
         confidence=round(max(0.0, min(1.0, confidence)), 2),
-        structured_data=merged,
+        structured_data=normalized,
+        extraction_warnings=warnings,
+        field_metadata=metadata,
         source="llm",
     )
 
@@ -585,6 +675,10 @@ async def backfill_document_intelligence(
         document.language = analysis.language
         document.classification_confidence = analysis.confidence
         document.structured_data = analysis.structured_data or None
+        document.extraction_warnings = (
+            analysis.extraction_warnings or None
+        )
+        document.field_metadata = analysis.field_metadata or None
 
     if documents:
         await db.commit()

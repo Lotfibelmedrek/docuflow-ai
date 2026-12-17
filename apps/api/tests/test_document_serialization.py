@@ -28,6 +28,10 @@ def make_document(**overrides):
         "language": "fr",
         "classification_confidence": 0.87,
         "structured_data": {"document_number": "FA-2026-001"},
+        "extraction_warnings": [],
+        "field_metadata": {
+            "document_number": {"source": "rule", "confidence": 0.85}
+        },
         "validation_status": "unvalidated",
         "validated_by": None,
         "validated_at": None,

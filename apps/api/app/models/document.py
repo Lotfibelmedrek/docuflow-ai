@@ -119,6 +119,15 @@ class Document(Base):
         DateTime(timezone=True), nullable=True
     )
 
+    # Cross-field validation findings (list of dicts) and per-field
+    # provenance/confidence metadata (field -> {source, confidence}).
+    extraction_warnings: Mapped[list | None] = mapped_column(
+        JSONB, nullable=True
+    )
+    field_metadata: Mapped[dict | None] = mapped_column(
+        JSONB, nullable=True
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

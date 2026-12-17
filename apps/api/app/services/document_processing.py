@@ -240,6 +240,10 @@ async def process_document(document_id: uuid.UUID) -> None:
         document.language = analysis.language
         document.classification_confidence = analysis.confidence
         document.structured_data = analysis.structured_data or None
+        document.extraction_warnings = (
+            analysis.extraction_warnings or None
+        )
+        document.field_metadata = analysis.field_metadata or None
         document.validation_status = "unvalidated"
         document.validated_by = None
         document.validated_at = None

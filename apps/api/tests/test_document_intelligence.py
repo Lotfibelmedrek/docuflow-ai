@@ -116,6 +116,45 @@ class StructuredFieldTests(unittest.TestCase):
             {},
         )
 
+    def test_other_documents_skip_business_field_extraction(self) -> None:
+        self.assertEqual(
+            extract_structured_fields(INVOICE_TEXT, "other"),
+            {},
+        )
+
+    def test_keyword_prefix_does_not_create_false_document_number(self) -> None:
+        text = "Recurrent Neural Networks\nDate: 01/02/2024\n"
+
+        self.assertNotIn(
+            "document_number",
+            extract_structured_fields(text, "invoice"),
+        )
+
+    def test_number_label_variants_are_supported(self) -> None:
+        self.assertEqual(
+            extract_structured_fields(
+                "Invoice Number: INV-2026-0042\nTotal: 10 EUR\n",
+                "invoice",
+            )["document_number"],
+            "INV-2026-0042",
+        )
+        self.assertEqual(
+            extract_structured_fields(
+                "Invoice #INV-77\nTotal: 10 EUR\n",
+                "invoice",
+            )["document_number"],
+            "INV-77",
+        )
+
+    def test_amount_extraction_does_not_cross_line_breaks(self) -> None:
+        data = extract_structured_fields(
+            "Facture N° F-10\nTotal: 120,00 EUR\n01/02/2027\n",
+            "invoice",
+        )
+
+        self.assertEqual(data["total_amount"], 120.0)
+        self.assertEqual(data["currency"], "EUR")
+
 
 class AnalysisTests(unittest.IsolatedAsyncioTestCase):
     def test_deterministic_analysis_reports_source(self) -> None:
