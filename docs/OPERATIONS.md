@@ -129,11 +129,24 @@ require Redis for correctness. Expired counters are purged at startup.
 | `EMAIL_REQUEST_IP_RATE_LIMIT_PER_15_MINUTES` | 15 | resend / forgot-password per IP |
 | `GOOGLE_LOGIN_RATE_LIMIT_PER_15_MINUTES` | 30 | Google ID-token exchanges per IP |
 | `ASK_RATE_LIMIT_PER_HOUR` | 60 | assistant questions per user |
+| `ASK_DAILY_QUOTA_PER_ORGANIZATION` | 500 | assistant questions per workspace per day |
 
 A limit of `0` disables that counter. Exceeding a limit returns `429` with a
-`Retry-After` header in seconds. Login lockout (`LOGIN_MAX_ATTEMPTS`,
-`LOGIN_IP_MAX_ATTEMPTS`, `LOGIN_LOCKOUT_MINUTES`) is separate and already
-applies to password logins.
+`Retry-After` header in seconds. The assistant applies both the per-user hourly
+limit and the per-workspace daily quota before calling the answer service.
+Login lockout (`LOGIN_MAX_ATTEMPTS`, `LOGIN_IP_MAX_ATTEMPTS`,
+`LOGIN_LOCKOUT_MINUTES`) is separate and already applies to password logins.
+
+## Request IDs, structured logs and error codes
+
+Every API response carries an `X-Request-ID` header. A caller-supplied value
+is echoed only when it matches `[A-Za-z0-9._:-]{1,128}`; otherwise the API
+generates one. Each request writes one JSON log line (timestamp, level,
+logger, message, request_id, method, path, status, duration_ms) to stdout.
+Error responses include `detail` (unchanged shape), `error_code` (for
+example `unauthorized`, `forbidden`, `not_found`, `validation_error`,
+`conflict`, `rate_limited`, `internal_error`) and `request_id`. Unhandled
+exceptions return a generic `500` body without internal details.
 
 ## Durable document processing
 

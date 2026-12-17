@@ -904,7 +904,7 @@ replacement is proposed.
 ## 18. Progress log (update at each phase)
 
 ```
-Phase 1  [x] 1.1 [x] 1.2 [~] 1.3 [x] 1.4 [x] 1.5 [x] 1.6 [ ] 1.7 [~] 1.8
+Phase 1  [x] 1.1 [x] 1.2 [x] 1.3 [x] 1.4 [x] 1.5 [x] 1.6 [x] 1.7 [~] 1.8
 Phase 2  [x] 2.1 [~] 2.2 [ ] 2.3 [ ] 2.4 [ ] 2.5 [ ] 2.6 [~] 2.7
 Phase 3  [x] 3.1 [~] 3.2 [x] 3.3 [x] 3.4 [~] 3.5 [x] 3.6
 Phase 4  [x] 4.1 [x] 4.2 [x] 4.3 [x] 4.4 [x] 4.5 [x] 4.6 [x] 4.7 [x] 4.8
@@ -1031,6 +1031,29 @@ API calls against the running stack.
   reprocess reset recorded `reset`. Web: `tsc`, ESLint, `next build` green;
   backend: 127 tests (incl. `test_review_workflow.py`), `compileall`,
   `alembic check` clean at head `61bf3cf41fd5`.
+
+### 2026-12-17 — Assistant quotas, request observability, CI guardrails
+
+Verified with 137 backend tests, `compileall`, `alembic check` (head
+`61bf3cf41fd5`), ruff, pip-audit, secret scan and live API calls.
+
+- **1.2** per-organization daily assistant quota added
+  (`ASK_DAILY_QUOTA_PER_ORGANIZATION`, default 500, window 24 h, bucket
+  `documents.ask.organization`) alongside the per-user hourly limit. Live:
+  ask request created both counters; unit tests cover 200 success, `429` with
+  `Retry-After` and persisted counter on quota exhaustion, and zero-disabled
+  limits.
+- **1.3** request context middleware attaches/generates `X-Request-ID`, logs
+  one JSON line per request with request id/method/path/status/duration, and
+  error handlers add `error_code` + `request_id` while preserving `detail`
+  and headers (`Retry-After`, `WWW-Authenticate`). Unhandled exceptions return
+  a generic 500. Live: custom id echoed, 401 body carried
+  `error_code=unauthorized` and a request id, JSON log line captured.
+- **1.7** root `README.md`, `ARCHITECTURE.md`, `scripts/scan_secrets.py`
+  (tracked-file secret scan), `apps/api/ruff.toml` (E4/E7/E9/F), and CI steps
+  for secret scan, `pip-audit`, ruff and existing migration/compile/test/lint/
+  build checks. Local ruff clean; pip-audit reported no known vulnerabilities;
+  secret scan clean.
 
 
 ---

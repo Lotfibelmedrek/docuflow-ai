@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     email_request_ip_rate_limit_per_15_minutes: int = 15
     google_login_rate_limit_per_15_minutes: int = 30
     ask_rate_limit_per_hour: int = 60
+    ask_daily_quota_per_organization: int = 500
 
     # Durable document-processing jobs. Jobs are stored in PostgreSQL and
     # executed by the in-process worker started with the API. A separate

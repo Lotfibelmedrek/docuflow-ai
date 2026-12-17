@@ -1,7 +1,7 @@
 
 import uuid
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
@@ -9,8 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base
 
 if TYPE_CHECKING:
-    from app.models.organization import Organization
-    from app.models.user import User
+    pass
 
 
 class AuditEvent(Base):

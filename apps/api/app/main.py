@@ -1,14 +1,20 @@
 
 import asyncio
+import time
+import uuid
 
 from contextlib import asynccontextmanager
-from urllib.request import Request, urlopen
+from urllib.request import Request as UrlRequest, urlopen
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.v1.auth import router as auth_router
 from app.api.v1.documents import router as documents_router
@@ -17,6 +23,13 @@ from app.api.v1.organizations import router as organizations_router
 from app.api.v1.reviews import router as reviews_router
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal, engine
+from app.core.observability import (
+    REQUEST_ID_HEADER,
+    configure_logging,
+    normalize_request_id,
+    request_id_context,
+    request_logger,
+)
 from app.services.document_intelligence import (
     backfill_document_intelligence,
 )
@@ -30,6 +43,8 @@ from app.workers.processing_worker import (
     start_processing_workers,
     stop_processing_workers,
 )
+
+configure_logging()
 
 
 @asynccontextmanager
@@ -97,6 +112,117 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
+
+ERROR_CODES = {
+    400: "bad_request",
+    401: "unauthorized",
+    403: "forbidden",
+    404: "not_found",
+    405: "method_not_allowed",
+    409: "conflict",
+    413: "payload_too_large",
+    422: "validation_error",
+    429: "rate_limited",
+    500: "internal_error",
+    503: "service_unavailable",
+}
+
+
+def error_code_for(status_code: int) -> str:
+    return ERROR_CODES.get(status_code, "error")
+
+
+def error_payload(
+    request: Request,
+    detail,
+    status_code: int,
+) -> dict:
+    return {
+        "detail": detail,
+        "error_code": error_code_for(status_code),
+        "request_id": getattr(request.state, "request_id", None),
+    }
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(
+    request: Request,
+    exc: StarletteHTTPException,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=error_payload(request, exc.detail, exc.status_code),
+        headers=dict(exc.headers or {}),
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content=error_payload(
+            request,
+            jsonable_encoder(exc.errors()),
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+        ),
+    )
+
+
+@app.middleware("http")
+async def request_context(request: Request, call_next):
+    """Attach a request id to responses and structured request logs."""
+
+    request_id = normalize_request_id(
+        request.headers.get(REQUEST_ID_HEADER)
+    ) or uuid.uuid4().hex
+
+    token = request_id_context.set(request_id)
+    request.state.request_id = request_id
+    started = time.perf_counter()
+
+    try:
+        response = await call_next(request)
+    except Exception:
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        request_logger.exception(
+            "request failed",
+            extra={
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status": status.HTTP_500_INTERNAL_SERVER_ERROR,
+                "duration_ms": duration_ms,
+            },
+        )
+        response = JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "detail": "Internal server error",
+                "error_code": "internal_error",
+                "request_id": request_id,
+            },
+        )
+    else:
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        request_logger.info(
+            "request completed",
+            extra={
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status": response.status_code,
+                "duration_ms": duration_ms,
+            },
+        )
+
+    response.headers[REQUEST_ID_HEADER] = request_id
+    request_id_context.reset(token)
+
+    return response
 
 
 @app.middleware("http")
@@ -187,7 +313,7 @@ def _google_gsi_reachable() -> bool:
     endpoint (accounts.google.com rejects non-browser user agents).
     """
 
-    request = Request(
+    request = UrlRequest(
         "https://www.googleapis.com/oauth2/v3/certs",
         headers={
             "User-Agent": "DocuFlow-AI/0.2 (+diagnostics)",

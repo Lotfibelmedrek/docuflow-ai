@@ -488,25 +488,44 @@ async def ask_documents(
 ):
     await get_membership(data.organization_id, user, db)
 
-    try:
-        await enforce_rate_limit(
-            db,
-            bucket="documents.ask.user",
-            key=str(user.id),
-            limit=settings.ask_rate_limit_per_hour,
-            window_seconds=60 * 60,
-        )
+    rate_limits = (
+        (
+            "documents.ask.user",
+            str(user.id),
+            settings.ask_rate_limit_per_hour,
+            60 * 60,
+            "Too many assistant requests. Please try again later.",
+        ),
+        (
+            "documents.ask.organization",
+            str(data.organization_id),
+            settings.ask_daily_quota_per_organization,
+            24 * 60 * 60,
+            "The daily assistant quota for this workspace was reached.",
+        ),
+    )
 
-    except RateLimitExceeded as exc:
-        await db.commit()
+    for bucket, key, limit, window_seconds, message in rate_limits:
+        try:
+            await enforce_rate_limit(
+                db,
+                bucket=bucket,
+                key=key,
+                limit=limit,
+                window_seconds=window_seconds,
+            )
+        except RateLimitExceeded as exc:
+            # Persist the incremented counter before rejecting so repeated
+            # over-quota requests cannot reset the fixed window.
+            await db.commit()
 
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many assistant requests. Please try again later.",
-            headers={
-                "Retry-After": str(exc.retry_after_seconds),
-            },
-        ) from exc
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=message,
+                headers={
+                    "Retry-After": str(exc.retry_after_seconds),
+                },
+            ) from exc
 
     await db.commit()
 
