@@ -158,6 +158,22 @@ history; raw error details are only returned to owners/admins.
 `processing_jobs` keeps a partial unique index on `(document_id)` for
 `queued`/`running` rows, which prevents duplicate extraction of one document.
 
+## Idempotent uploads and reprocess
+
+`POST /api/v1/documents/upload` and
+`POST /api/v1/documents/{id}/reprocess` honor an optional
+`Idempotency-Key` header (1–200 characters from letters, digits, `.`, `_`,
+`:` and `-`). Keys are stored in `idempotency_keys`, scoped by organization
+and operation, and cascade-delete with their document.
+
+- An upload replay with the same key returns the original document (`200`
+  with `Idempotency-Replayed: true`) instead of storing a second copy.
+- A reprocess replay with the same key returns the document state with the
+  replay header; reusing a reprocess key on a different document returns
+  `409`.
+- Malformed keys return `400`. The Next.js BFF forwards the header for both
+  routes.
+
 ## Processing limits and timeouts
 
 Extraction guards run in `document_processing.py` and fail cleanly with a
@@ -236,6 +252,7 @@ Additive migrations only. Current chain after `f45e7a982c96`:
 514a42f5aeda  add processing jobs
 2d4ef15c81b8  add document intelligence fields
 6d6e488f2785  add extraction warnings and field metadata
+d2bf42de2eb4  add idempotency keys
 ```
 
 Run `alembic upgrade head` after pulling; `alembic check` must report no new

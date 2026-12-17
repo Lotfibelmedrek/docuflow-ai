@@ -11,9 +11,11 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Header,
     HTTPException,
     Query,
     Request,
+    Response,
     UploadFile,
     status,
 )
@@ -21,6 +23,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import case, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import (
@@ -49,6 +52,13 @@ from app.services.document_intelligence import (
 from app.schemas.document_extraction import (
     normalize_structured_data,
     schema_for,
+)
+from app.services.idempotency import (
+    SCOPE_DOCUMENT_REPROCESS,
+    SCOPE_DOCUMENT_UPLOAD,
+    find_idempotent_document,
+    normalize_idempotency_key,
+    remember_idempotency_key,
 )
 from app.services.job_service import (
     enqueue_job,
@@ -219,11 +229,40 @@ def content_disposition(filename: str) -> str:
     )
 
 
+async def _delete_stored_object(client, storage_key: str) -> None:
+    if client is None:
+        return
+
+    try:
+        await run_in_threadpool(
+            client.delete_object,
+            Bucket=settings.s3_bucket_name,
+            Key=storage_key,
+        )
+    except Exception:
+        pass
+
+
+def parse_idempotency_header(value: str | None) -> str | None:
+    try:
+        return normalize_idempotency_key(value)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
 async def upload_document(
     request: Request,
+    response: Response,
     organization_id: uuid.UUID = Form(...),
     file: UploadFile = File(...),
+    idempotency_key: str | None = Header(
+        default=None,
+        alias="Idempotency-Key",
+    ),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -234,6 +273,28 @@ async def upload_document(
         UPLOAD_DOCUMENT_ROLES,
         "upload documents",
     )
+
+    idempotency_key = parse_idempotency_header(idempotency_key)
+    include_error_details = has_any_role(
+        membership.role,
+        PROCESSING_DETAILS_ROLES,
+    )
+
+    if idempotency_key is not None:
+        existing = await find_idempotent_document(
+            db,
+            organization_id,
+            SCOPE_DOCUMENT_UPLOAD,
+            idempotency_key,
+        )
+
+        if existing is not None:
+            response.status_code = status.HTTP_200_OK
+            response.headers["Idempotency-Replayed"] = "true"
+            return serialize_document(
+                existing,
+                include_error_details=include_error_details,
+            )
 
     content_type = (file.content_type or "").lower()
 
@@ -330,23 +391,50 @@ async def upload_document(
             organization_id=organization_id,
         )
 
+        if idempotency_key is not None:
+            remember_idempotency_key(
+                db,
+                organization_id=organization_id,
+                scope=SCOPE_DOCUMENT_UPLOAD,
+                key=idempotency_key,
+                document_id=document.id,
+                created_by=user.id,
+            )
+            await db.flush()
+
         await db.commit()
         await db.refresh(document)
 
         return serialize_document(document)
 
+    except IntegrityError as exc:
+        await db.rollback()
+        await _delete_stored_object(client, storage_key)
+
+        if idempotency_key is not None:
+            existing = await find_idempotent_document(
+                db,
+                organization_id,
+                SCOPE_DOCUMENT_UPLOAD,
+                idempotency_key,
+            )
+
+            if existing is not None:
+                response.status_code = status.HTTP_200_OK
+                response.headers["Idempotency-Replayed"] = "true"
+                return serialize_document(
+                    existing,
+                    include_error_details=include_error_details,
+                )
+
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Document upload failed",
+        ) from exc
+
     except Exception as exc:
         await db.rollback()
-
-        if client is not None:
-            try:
-                await run_in_threadpool(
-                    client.delete_object,
-                    Bucket=settings.s3_bucket_name,
-                    Key=storage_key,
-                )
-            except Exception:
-                pass
+        await _delete_stored_object(client, storage_key)
 
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1085,6 +1173,11 @@ async def reprocess_document(
     document_id: uuid.UUID,
     organization_id: uuid.UUID,
     request: Request,
+    response: Response,
+    idempotency_key: str | None = Header(
+        default=None,
+        alias="Idempotency-Key",
+    ),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1099,6 +1192,37 @@ async def reprocess_document(
     document, _ = await get_organization_document(
         document_id, organization_id, user, db
     )
+
+    idempotency_key = parse_idempotency_header(idempotency_key)
+    include_error_details = has_any_role(
+        membership.role,
+        PROCESSING_DETAILS_ROLES,
+    )
+
+    if idempotency_key is not None:
+        existing = await find_idempotent_document(
+            db,
+            organization_id,
+            SCOPE_DOCUMENT_REPROCESS,
+            idempotency_key,
+        )
+
+        if existing is not None:
+            if existing.id != document.id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "Idempotency-Key was already used for another "
+                        "document"
+                    ),
+                )
+
+            await db.refresh(existing)
+            response.headers["Idempotency-Replayed"] = "true"
+            return serialize_document(
+                existing,
+                include_error_details=include_error_details,
+            )
 
     document.status = "uploaded"
     document.processing_error = None
@@ -1123,15 +1247,55 @@ async def reprocess_document(
         },
     )
 
-    await db.commit()
+    if idempotency_key is not None:
+        remember_idempotency_key(
+            db,
+            organization_id=organization_id,
+            scope=SCOPE_DOCUMENT_REPROCESS,
+            key=idempotency_key,
+            document_id=document.id,
+            created_by=user.id,
+        )
+
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+
+        if idempotency_key is not None:
+            existing = await find_idempotent_document(
+                db,
+                organization_id,
+                SCOPE_DOCUMENT_REPROCESS,
+                idempotency_key,
+            )
+
+            if existing is not None:
+                if existing.id != document_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=(
+                            "Idempotency-Key was already used for another "
+                            "document"
+                        ),
+                    ) from exc
+
+                response.headers["Idempotency-Replayed"] = "true"
+                return serialize_document(
+                    existing,
+                    include_error_details=include_error_details,
+                )
+
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Reprocess request failed",
+        ) from exc
+
     await db.refresh(document)
 
     return serialize_document(
         document,
-        include_error_details=has_any_role(
-            membership.role,
-            PROCESSING_DETAILS_ROLES,
-        ),
+        include_error_details=include_error_details,
     )
 
 

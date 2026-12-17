@@ -111,6 +111,14 @@ function forwardedRequestHeaders(
     headers["User-Agent"] = userAgent;
   }
 
+  // Optional client Idempotency-Key for upload/reprocess; validated by
+  // the backend.
+  const idempotencyKey = request.headers.get("idempotency-key");
+
+  if (idempotencyKey) {
+    headers["Idempotency-Key"] = idempotencyKey;
+  }
+
   return headers;
 }
 

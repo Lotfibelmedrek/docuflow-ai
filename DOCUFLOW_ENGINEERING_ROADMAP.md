@@ -906,7 +906,7 @@ replacement is proposed.
 ```
 Phase 1  [x] 1.1 [x] 1.2 [~] 1.3 [x] 1.4 [x] 1.5 [x] 1.6 [ ] 1.7 [~] 1.8
 Phase 2  [x] 2.1 [~] 2.2 [ ] 2.3 [ ] 2.4 [ ] 2.5 [ ] 2.6 [~] 2.7
-Phase 3  [x] 3.1 [~] 3.2 [x] 3.3 [x] 3.4 [~] 3.5 [ ] 3.6
+Phase 3  [x] 3.1 [~] 3.2 [x] 3.3 [x] 3.4 [~] 3.5 [x] 3.6
 Phase 4  [x] 4.1 [x] 4.2 [x] 4.3 [x] 4.4 [x] 4.5 [x] 4.6 [x] 4.7 [x] 4.8
 Phase 5  [ ] queue [ ] review UI [ ] edit [ ] approve/reject [ ] history
 Phase 6  [ ] chunk [ ] embed [ ] vector index [ ] hybrid retrieval [ ] citations [ ] injection tests [ ] eval
@@ -994,6 +994,30 @@ calls against the running stack.
   check` (no drift), live PATCH invalid payloads → `422`, mismatch warning
   reported then cleared after correction, backfill on the three real
   documents left `structured_data` empty for `other` types.
+
+### 2026-12-17 — Provenance, golden suite, extraction limits, idempotency
+
+Verified with 122 backend tests, `compileall`, `alembic check` (head
+`d2bf42de2eb4`), `tsc`, ESLint, `next build` (after each web change), and live
+API calls against the running stack.
+
+- **4.7** per-page extraction text retained transiently; `page` (1-based) and
+  PyMuPDF `bbox` added to each locatable field's metadata (live PDF upload had
+  `page` and coordinates for every extracted field). Identifier/date substrings
+  excluded from numeric matching.
+- **4.8** golden FR/EN/AR invoice, EN receipt and FR contract fixtures plus
+  `tests/test_golden_extraction.py`; per-field precision/recall 33 tp, 0 fp,
+  0 fn (1.000/1.000). Arabic labels added; receipt currency tax values map to
+  `tax_amount`; subtotal extraction added; tax rates require `%`.
+- **3.4** PDF max-page cap (100), OCR page pixel guard (25M px at 200 DPI,
+  rejects before rasterizing), image dimension/pixel guard (16,000 px and 20M
+  px) with EXIF orientation, and `PROCESSING_TIMEOUT_SECONDS` wrapper around
+  download + extraction. Live: 6000×6000 pt PDF stored a clean “Page 1 exceeds
+  the OCR size limit” error and was queued for retry.
+- **3.6** `idempotency_keys` table (org + scope + key unique), upload/reprocess
+  `Idempotency-Key` handling, BFF header forwarding. Live: duplicate upload
+  returned the same document with `Idempotency-Replayed: true`, reprocess replay
+  matched, malformed key `400`, cross-document reprocess key reuse `409`.
 
 
 ---
