@@ -7,6 +7,7 @@ from app.services.document_intelligence import (
     classify_document,
     detect_language,
     extract_structured_fields,
+    locate_field_occurrences,
 )
 
 
@@ -182,6 +183,56 @@ class AnalysisTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(analysis.source, "deterministic")
         self.assertEqual(analysis.document_type, "invoice")
+
+
+class ProvenanceTests(unittest.TestCase):
+    def test_locates_fields_across_pages(self) -> None:
+        pages = [
+            "FACTURE\nFournisseur: ACME SARL\n",
+            "Date: 15/12/2026\nTotal TTC: 1 200,00 EUR\nTVA 20%\n",
+        ]
+
+        found = locate_field_occurrences(
+            {
+                "vendor": "ACME SARL",
+                "issue_date": "2026-12-15",
+                "total_amount": 1200.0,
+                "tax_rate": 20.0,
+                "currency": "EUR",
+            },
+            pages,
+        )
+
+        self.assertEqual(found["vendor"], (1, "ACME SARL"))
+        self.assertEqual(found["issue_date"], (2, "15/12/2026"))
+        self.assertEqual(found["total_amount"], (2, "1 200,00"))
+        self.assertEqual(found["currency"][0], 2)
+
+    def test_does_not_match_number_inside_another_amount(self) -> None:
+        found = locate_field_occurrences(
+            {"total_amount": 200.0},
+            ["Total TTC: 1 200,00 EUR"],
+        )
+
+        self.assertNotIn("total_amount", found)
+
+    def test_does_not_match_number_inside_identifier_or_date(self) -> None:
+        found = locate_field_occurrences(
+            {"tax_rate": 20.0},
+            ["FA-2026-555\nDate: 2026-12-20\nTVA 20%\n"],
+        )
+
+        self.assertEqual(found["tax_rate"], (1, "20"))
+
+    def test_missing_values_return_no_match(self) -> None:
+        self.assertEqual(
+            locate_field_occurrences(
+                {"vendor": "Unknown Corp"},
+                ["Facture ACME"],
+            ),
+            {},
+        )
+        self.assertEqual(locate_field_occurrences({"vendor": "X"}, []), {})
 
 
 if __name__ == "__main__":

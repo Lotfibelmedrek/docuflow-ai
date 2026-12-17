@@ -2,7 +2,7 @@ import asyncio
 import io
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -15,6 +15,7 @@ from app.services.audit_service import record_audit_event
 from app.services.document_intelligence import (
     analyze_document,
     analyze_document_deterministic,
+    locate_field_occurrences,
 )
 from app.services.storage_service import get_s3_client
 
@@ -34,6 +35,8 @@ class ExtractionResult:
     page_count: int
     # "native" | "ocr" | "mixed"
     method: str
+    # Per-page extracted text (transient, used for field provenance).
+    pages: list[str] = field(default_factory=list)
 
 
 _ocr_engine = None
@@ -87,6 +90,7 @@ def extract_pdf_text(content: bytes) -> ExtractionResult:
     import pymupdf
 
     parts: list[str] = []
+    page_texts: list[str] = []
     used_native = False
     used_ocr = False
 
@@ -98,14 +102,19 @@ def extract_pdf_text(content: bytes) -> ExtractionResult:
             native_text = page.get_text().strip()
 
             if len(native_text) >= MIN_NATIVE_TEXT_PER_PAGE:
-                parts.append(native_text)
+                page_text = native_text
                 used_native = True
             elif index < MAX_OCR_PAGES:
                 rendered = page.get_pixmap(dpi=PDF_OCR_DPI).tobytes("png")
-                parts.append(extract_image_text(rendered))
+                page_text = extract_image_text(rendered)
                 used_ocr = True
             else:
-                parts.append(native_text)
+                page_text = native_text
+
+            page_texts.append(page_text)
+
+            if page_text:
+                parts.append(page_text)
 
     if used_native and used_ocr:
         method = "mixed"
@@ -114,12 +123,13 @@ def extract_pdf_text(content: bytes) -> ExtractionResult:
     else:
         method = "native"
 
-    text = "\n\n".join(part for part in parts if part)
+    text = "\n\n".join(parts)
 
     return ExtractionResult(
         text=text[:MAX_EXTRACTED_CHARS],
         page_count=page_count,
         method=method,
+        pages=page_texts,
     )
 
 
@@ -132,13 +142,71 @@ def extract_document_text(content: bytes, content_type: str) -> ExtractionResult
         return extract_pdf_text(content)
 
     if normalized in {"image/jpeg", "image/png"}:
+        text = extract_image_text(content)
+
         return ExtractionResult(
-            text=extract_image_text(content)[:MAX_EXTRACTED_CHARS],
+            text=text[:MAX_EXTRACTED_CHARS],
             page_count=1,
             method="ocr",
+            pages=[text[:MAX_EXTRACTED_CHARS]],
         )
 
     raise ValueError(f"Unsupported content type: {content_type!r}")
+
+
+def attach_field_provenance(
+    analysis,
+    pages: list[str],
+    content: bytes,
+    content_type: str,
+) -> None:
+    """Add 1-based page index and, for native PDFs, a bbox per field.
+
+    Coordinates are in PyMuPDF points (origin top-left of the page). Fields
+    whose source token cannot be located on any page keep no page entry.
+    """
+
+    matches = locate_field_occurrences(analysis.structured_data, pages)
+
+    if not matches:
+        return
+
+    pdf = None
+
+    try:
+        if (content_type or "").lower() == "application/pdf":
+            import pymupdf
+
+            pdf = pymupdf.open(stream=content, filetype="pdf")
+
+        for field_name, (page_number, token) in matches.items():
+            metadata = analysis.field_metadata.get(field_name)
+
+            if metadata is None:
+                continue
+
+            metadata = dict(metadata)
+            metadata["page"] = page_number
+
+            if pdf is not None and 1 <= page_number <= pdf.page_count:
+                rects = pdf[page_number - 1].search_for(token)
+
+                if rects:
+                    rect = rects[0]
+                    metadata["bbox"] = [
+                        round(rect.x0, 2),
+                        round(rect.y0, 2),
+                        round(rect.x1, 2),
+                        round(rect.y1, 2),
+                    ]
+
+            analysis.field_metadata[field_name] = metadata
+    except Exception:
+        # Provenance is best-effort and must never fail processing.
+        return
+    finally:
+        if pdf is not None:
+            pdf.close()
 
 
 def _download_document_bytes(storage_key: str) -> bytes:
@@ -235,6 +303,13 @@ async def process_document(document_id: uuid.UUID) -> None:
                 document.filename,
                 result.text,
             )
+
+        attach_field_provenance(
+            analysis,
+            result.pages,
+            content,
+            content_type,
+        )
 
         document.document_type = analysis.document_type
         document.language = analysis.language

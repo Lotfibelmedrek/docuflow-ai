@@ -907,7 +907,7 @@ replacement is proposed.
 Phase 1  [x] 1.1 [x] 1.2 [~] 1.3 [x] 1.4 [x] 1.5 [x] 1.6 [ ] 1.7 [~] 1.8
 Phase 2  [x] 2.1 [~] 2.2 [ ] 2.3 [ ] 2.4 [ ] 2.5 [ ] 2.6 [~] 2.7
 Phase 3  [x] 3.1 [~] 3.2 [x] 3.3 [~] 3.4 [~] 3.5 [ ] 3.6
-Phase 4  [x] 4.1 [x] 4.2 [x] 4.3 [x] 4.4 [x] 4.5 [x] 4.6 [ ] 4.7 [~] 4.8
+Phase 4  [x] 4.1 [x] 4.2 [x] 4.3 [x] 4.4 [x] 4.5 [x] 4.6 [x] 4.7 [x] 4.8
 Phase 5  [ ] queue [ ] review UI [ ] edit [ ] approve/reject [ ] history
 Phase 6  [ ] chunk [ ] embed [ ] vector index [ ] hybrid retrieval [ ] citations [ ] injection tests [ ] eval
 Phase 7  [ ] invoices [ ] suppliers [ ] overdue [ ] confidence [ ] workload [ ] export
@@ -969,11 +969,21 @@ calls against the running stack.
   sums, date order, missing currency/total) stored in `extraction_warnings`
   and recomputed on human edits; conflicts are flagged, never silently fixed.
 - **4.6** field-level confidence and provenance in `field_metadata` (`rule` /
-  `llm` / `human` sources); exposed on every document response. Page/bbox
-  provenance is 4.7.
-- **4.8 partial** unit fixtures for FR invoice/EN/AR and field assertions,
-  plus schema/validation suite (`tests/test_extraction_schema.py`); golden
-  files with precision/recall reporting still open.
+  `llm` / `human` sources); exposed on every document response.
+- **4.7** per-page extraction text retained transiently; `page` (1-based) and
+  PyMuPDF `bbox` added to each locatable field's metadata (verified live on a
+  generated PDF: every field had `page: 1` and coordinates). Identifier/date
+  substrings are excluded from numeric matching.
+- **4.8** golden fixtures for FR/EN/AR invoices, EN receipt and FR contract
+  under `tests/fixtures/golden/` with `tests/test_golden_extraction.py`
+  asserting classification, language, exact fields and reporting per-field
+  precision/recall: 33 tp, 0 fp, 0 fn (precision 1.000 / recall 1.000 across
+  all 11 extracted fields). Arabic labels added to classification, number,
+  vendor, customer and tax rules (fixes AR invoice extraction).
+- Extractor corrections found by the golden suite: receipt tax values with a
+  currency unit now map to `tax_amount` instead of an unsupported `tax_rate`,
+  subtotal labels (`Total HT`, `Subtotal`) are extracted, tax rates require
+  `%`, and receipt/type schemas reject unsupported fields before fallback.
 - New endpoints: `POST /documents/{id}/validate`,
   `PATCH /documents/{id}/structured-data`, `GET /jobs` (all org-scoped).
   Viewer role verified to receive `403` on review endpoints.

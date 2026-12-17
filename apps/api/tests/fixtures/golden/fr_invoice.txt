@@ -1,0 +1,8 @@
+FACTURE N° FA-2026-301
+Fournisseur: Alpha Services SARL
+Client: Beta Industries
+Date: 10/12/2026
+Échéance: 10/01/2027
+Total HT: 1 500,00 EUR
+TVA 20%
+Total TTC: 1 800,00 EUR

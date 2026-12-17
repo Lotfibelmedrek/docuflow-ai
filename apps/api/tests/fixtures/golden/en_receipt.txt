@@ -1,0 +1,10 @@
+RECEIPT
+Receipt No: RC-2026-055
+Date: 03/11/2026
+Customer: Northwind Traders
+Payment Method: Cash
+Subtotal: 40.00 USD
+Tax: 4.00 USD
+Total: 44.00 USD
+PAID
+Thank you for your purchase

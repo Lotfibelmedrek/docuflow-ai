@@ -1,0 +1,65 @@
+{
+  "fr_invoice.txt": {
+    "document_type": "invoice",
+    "language": "fr",
+    "fields": {
+      "document_number": "FA-2026-301",
+      "vendor": "Alpha Services SARL",
+      "customer": "Beta Industries",
+      "issue_date": "2026-12-10",
+      "due_date": "2027-01-10",
+      "subtotal": 1500.0,
+      "currency": "EUR",
+      "tax_rate": 20.0,
+      "total_amount": 1800.0
+    }
+  },
+  "en_invoice.txt": {
+    "document_type": "invoice",
+    "language": "en",
+    "fields": {
+      "document_number": "INV-2026-410",
+      "vendor": "Contoso Ltd",
+      "customer": "Fabrikam Inc",
+      "issue_date": "2026-12-05",
+      "due_date": "2027-01-04",
+      "subtotal": 900.0,
+      "currency": "USD",
+      "tax_rate": 10.0,
+      "total_amount": 990.0
+    }
+  },
+  "ar_invoice.txt": {
+    "document_type": "invoice",
+    "language": "ar",
+    "fields": {
+      "document_number": "FA-2026-101",
+      "vendor": "شركة ألفا للتجارة",
+      "customer": "شركة بيتا",
+      "issue_date": "2026-12-20",
+      "currency": "AED",
+      "tax_rate": 5.0,
+      "total_amount": 1250.0
+    }
+  },
+  "en_receipt.txt": {
+    "document_type": "receipt",
+    "language": "en",
+    "fields": {
+      "document_number": "RC-2026-055",
+      "customer": "Northwind Traders",
+      "issue_date": "2026-11-03",
+      "subtotal": 40.0,
+      "currency": "USD",
+      "tax_amount": 4.0,
+      "total_amount": 44.0
+    }
+  },
+  "fr_contract.txt": {
+    "document_type": "contract",
+    "language": "fr",
+    "fields": {
+      "effective_date": "2027-01-01"
+    }
+  }
+}

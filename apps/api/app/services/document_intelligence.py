@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from app.core.config import settings
 from app.schemas.document_extraction import (
     normalize_structured_data,
+    parse_date,
 )
 
 SUPPORTED_DOCUMENT_TYPES = (
@@ -44,25 +45,29 @@ TYPE_KEYWORDS: dict[str, tuple[str, ...]] = {
         "facture", "invoice", "invoice no", "invoice number",
         "total ttc", "tva", "vat", "amount due", "bill to",
         "net a payer", "echeance", "payment terms",
+        "فاتورة", "الفاتورة", "الضريبة", "المجموع", "الإجمالي",
     ),
     "purchase_order": (
         "bon de commande", "purchase order", "order number",
         "commande n", "po number", "po no", "fournisseur",
         "delivery date", "date de livraison", "ship to",
+        "أمر شراء", "طلب شراء",
     ),
     "quote": (
         "devis", "quote", "quotation", "estimate", "offre de prix",
         "proposition commerciale", "valid until", "validite",
+        "عرض سعر", "عرض الأسعار",
     ),
     "receipt": (
         "recu", "receipt", "ticket de caisse", "cash receipt",
         "paid", "paiement recu", "thank you for your purchase",
-        "montant paye",
+        "montant paye", "إيصال", "سند قبض",
     ),
     "contract": (
         "contrat", "contract", "agreement", "accord", "clause",
         "party", "parties", "signature", "terms and conditions",
         "conditions generales", "effective date", "duree",
+        "عقد", "اتفاقية", "الطرفان",
     ),
 }
 
@@ -113,9 +118,10 @@ DATE_PATTERN = re.compile(
 
 NUMBER_PATTERN = re.compile(
     r"\b(?:facture|invoice|devis|quote|bon\s+de\s+commande|"
-    r"purchase\s+order|re[cç]u|receipt|contrat|contract)\b"
+    r"purchase\s+order|re[cç]u|receipt|contrat|contract|"
+    r"فاتورة|الفاتورة|إيصال|ايصال|عقد|اتفاقية|عرض\s+سعر|أمر\s+شراء)\b"
     r"[^\n:：]{0,20}?"
-    r"(?:(?:n[°o]\.?|number)\s*[:#]?\s*|#\s*|:\s*)"
+    r"(?:(?:n[°o]\.?|number|رقم)\s*[:#]?\s*|#\s*|:\s*)"
     r"([A-Z0-9][A-Z0-9._/-]{1,30})",
     re.IGNORECASE,
 )
@@ -128,21 +134,27 @@ AMOUNT_PATTERN = re.compile(
 )
 
 TAX_PATTERN = re.compile(
-    r"(?:tva|vat|taxe?|gst)\b[^\n\d]{0,15}"
+    r"(?:tva|vat|taxe?|gst|الضريبة)\b[^\n\d]{0,15}"
     r"(\d[\d.,]*(?:[^\S\r\n]\d[\d.,]*)*)[^\S\r\n]*"
-    r"(?:%|€|\$|EUR|USD|MAD|DZD|TND)?",
+    r"(%|€|\$|EUR|USD|MAD|DZD|TND|SAR|AED)?",
+    re.IGNORECASE,
+)
+
+SUBTOTAL_PATTERN = re.compile(
+    r"(?:total\s+ht|sous[- ]total|sub[-\s]?total|montant\s+ht)\b"
+    r"[^\n\d]{0,12}",
     re.IGNORECASE,
 )
 
 VENDOR_PATTERN = re.compile(
-    r"^(?:fournisseur|supplier|vendor|vendeur|emetteur|émetteur)"
-    r"\s*[:\-]\s*(.+)$",
+    r"^(?:fournisseur|supplier|vendor|vendeur|emetteur|émetteur|"
+    r"المورد|البائع)\s*[:\-]\s*(.+)$",
     re.IGNORECASE | re.MULTILINE,
 )
 
 CUSTOMER_PATTERN = re.compile(
     r"^(?:client|customer|acheteur|bill\s+to|facture\s+a|"
-    r"facturé\s+à|facture\s+à)\s*[:\-]\s*(.+)$",
+    r"facturé\s+à|facture\s+à|العميل|المشتري)\s*[:\-]\s*(.+)$",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -158,6 +170,7 @@ RULE_FIELD_CONFIDENCE: dict[str, float] = {
     "document_number": 0.85,
     "issue_date": 0.8,
     "due_date": 0.8,
+    "subtotal": 0.85,
     "total_amount": 0.9,
     "currency": 0.9,
     "tax_rate": 0.8,
@@ -417,6 +430,23 @@ def extract_structured_fields(
             else:
                 data["due_date"] = due_match.group(1)
 
+    subtotal_label = SUBTOTAL_PATTERN.search(text)
+
+    if subtotal_label and document_type in {"invoice", "quote", "receipt"}:
+        following = text[
+            subtotal_label.end() : subtotal_label.end() + 40
+        ]
+        subtotal_match = AMOUNT_PATTERN.search(following)
+
+        if subtotal_match:
+            raw = subtotal_match.group("before") or subtotal_match.group(
+                "after"
+            )
+            subtotal_amount = _parse_amount(raw) if raw else None
+
+            if subtotal_amount is not None:
+                data["subtotal"] = subtotal_amount
+
     total, currency = _first_amount(text)
 
     if total is not None:
@@ -428,12 +458,20 @@ def extract_structured_fields(
     tax_match = TAX_PATTERN.search(text)
 
     if tax_match:
-        tax_amount = _parse_amount(tax_match.group(1))
+        tax_value = _parse_amount(tax_match.group(1))
+        unit = (tax_match.group(2) or "").strip()
 
-        if tax_amount is not None and tax_amount < 100:
-            data["tax_rate"] = tax_amount
-        elif tax_amount is not None:
-            data["tax_amount"] = tax_amount
+        if tax_value is not None:
+            if unit == "%":
+                if document_type in {"invoice", "quote"}:
+                    data["tax_rate"] = tax_value
+            elif unit:
+                if document_type in {"invoice", "quote", "receipt"}:
+                    data["tax_amount"] = tax_value
+            elif tax_value < 100 and document_type in {"invoice", "quote"}:
+                data["tax_rate"] = tax_value
+            elif document_type in {"invoice", "quote", "receipt"}:
+                data["tax_amount"] = tax_value
 
     vendor = _line_value(VENDOR_PATTERN, text)
 
@@ -484,6 +522,120 @@ def analyze_document_deterministic(
         field_metadata=_rule_field_metadata(structured),
         source="deterministic",
     )
+
+
+DATE_FIELD_NAMES = frozenset(
+    {
+        "issue_date",
+        "due_date",
+        "valid_until",
+        "delivery_date",
+        "effective_date",
+        "termination_date",
+    }
+)
+
+AMOUNT_TOKEN_PATTERN = re.compile(
+    r"(?<![\w.,/-])"
+    r"\d[\d.,]*(?:[^\S\r\n]\d[\d.,]*)*"
+    r"(?![\w.,/-])"
+)
+
+
+def _field_occurrence(
+    field_name: str,
+    value,
+    page_text: str,
+) -> str | None:
+    """Return the token on the page that supports ``field_name=value``."""
+
+    if not page_text or value is None:
+        return None
+
+    if isinstance(value, str):
+        if field_name in DATE_FIELD_NAMES:
+            try:
+                target_date = parse_date(value)
+            except ValueError:
+                target_date = None
+
+            if target_date is not None:
+                for match in DATE_PATTERN.finditer(page_text):
+                    token = match.group(1)
+
+                    try:
+                        if parse_date(token) == target_date:
+                            return token
+                    except ValueError:
+                        continue
+
+        pattern = (
+            r"(?<!\w)"
+            + re.escape(value)
+            + r"(?!\w)"
+        )
+        match = re.search(pattern, page_text, re.IGNORECASE)
+
+        if match:
+            return match.group(0)
+
+        return None
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        target = float(value)
+
+        for match in AMOUNT_TOKEN_PATTERN.finditer(page_text):
+            token = match.group(0).rstrip("., ")
+
+            if not token:
+                continue
+
+            parsed = _parse_amount(token)
+
+            if parsed is not None and abs(parsed - target) < 0.015:
+                return token
+
+            normalized = (
+                token.replace(" ", "")
+                .replace("\u00a0", "")
+                .replace("\u202f", "")
+                .replace(",", ".")
+            )
+
+            try:
+                if abs(float(normalized) - target) < 0.015:
+                    return token
+            except ValueError:
+                continue
+
+        return None
+
+    return None
+
+
+def locate_field_occurrences(
+    structured_data: dict | None,
+    pages: list[str] | None,
+) -> dict[str, tuple[int, str]]:
+    """Map each simple field to its first ``(1-based page, token)`` match."""
+
+    if not structured_data or not pages:
+        return {}
+
+    found: dict[str, tuple[int, str]] = {}
+
+    for field_name, value in structured_data.items():
+        if isinstance(value, (dict, list)):
+            continue
+
+        for page_index, page_text in enumerate(pages, start=1):
+            token = _field_occurrence(field_name, value, page_text or "")
+
+            if token:
+                found[field_name] = (page_index, token)
+                break
+
+    return found
 
 
 def _build_llm_prompt(filename: str, text: str) -> str:

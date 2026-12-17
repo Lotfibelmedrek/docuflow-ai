@@ -27,6 +27,8 @@ export type ExtractionWarning = {
 export type FieldMetadata = {
   source: string;
   confidence: number;
+  page?: number;
+  bbox?: [number, number, number, number];
 };
 
 export type ApiDocument = {

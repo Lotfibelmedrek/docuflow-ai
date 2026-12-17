@@ -1,0 +1,9 @@
+INVOICE
+Invoice No: INV-2026-410
+Date: 05/12/2026
+Due Date: 04/01/2027
+Vendor: Contoso Ltd
+Customer: Fabrikam Inc
+Subtotal: 900.00 USD
+VAT 10%
+Total: 990.00 USD

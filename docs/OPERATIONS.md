@@ -180,7 +180,11 @@ without rewriting values: `subtotal + tax != total`, line-item sum mismatch,
 date ordering (`issue_date` > `due_date`/`valid_until`, contract effective >
 termination), missing currency and missing total (`extraction_warnings`).
 `field_metadata` records each field's source (`rule`, `llm` or `human`) and a
-confidence score; human edits are stamped `human` / `1.0`.
+confidence score; human edits are stamped `human` / `1.0`. When a field value
+can be located in the extracted text, the pipeline adds a 1-based `page`
+index and, for PDFs, a PyMuPDF `bbox` (`[x0, y0, x1, y1]` in points) to that
+field's metadata. Provenance is best-effort: OCR and unlocatable values may
+omit `page`/`bbox` and never fail processing.
 
 Human review is independent from extraction status:
 
@@ -191,6 +195,16 @@ Human review is independent from extraction status:
   change `document_type`; warnings are recomputed after each edit.
 - Both require owner/admin/operator/reviewer; viewers receive `403`.
 - Every change is audited.
+
+## Golden extraction fixtures
+
+`apps/api/tests/fixtures/golden/` holds FR/EN/AR invoice, EN receipt and FR
+contract text fixtures with `expected.json`. `tests/test_golden_extraction.py`
+asserts classification, language and exact fields, and prints per-field
+precision/recall. Extend the fixtures before changing extraction rules so
+quality is measured rather than assumed. The deterministic extractor handles
+French, English and Arabic labels (invoice number, vendor, customer, tax,
+amounts, dates) and currency codes including `AED`/`SAR`/`MAD`.
 
 ## Database migrations
 

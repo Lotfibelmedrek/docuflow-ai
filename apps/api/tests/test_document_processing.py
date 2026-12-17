@@ -16,9 +16,13 @@ except ImportError:  # pragma: no cover - environment without Pillow
 from app.api.v1.documents import serialize_document
 from app.models.document import Document
 from app.services.document_processing import (
+    attach_field_provenance,
     extract_document_text,
     extract_image_text,
     extract_pdf_text,
+)
+from app.services.document_intelligence import (
+    analyze_document_deterministic,
 )
 
 
@@ -73,6 +77,38 @@ class PdfExtractionTests(unittest.TestCase):
 
         self.assertEqual(result.method, "ocr")
         self.assertIn("DocuFlow", result.text)
+
+    def test_field_provenance_records_page_and_bbox(self):
+        doc = pymupdf.open()
+        first = doc.new_page()
+        first.insert_text((72, 100), "FACTURE N° FA-2026-900")
+        second = doc.new_page()
+        second.insert_text((72, 100), "Total TTC: 1 200,00 EUR")
+        content = doc.tobytes()
+        doc.close()
+
+        result = extract_pdf_text(content)
+        analysis = analyze_document_deterministic(
+            "facture-2026.pdf",
+            result.text,
+        )
+
+        attach_field_provenance(
+            analysis,
+            result.pages,
+            content,
+            "application/pdf",
+        )
+
+        number = analysis.field_metadata["document_number"]
+        total = analysis.field_metadata["total_amount"]
+
+        self.assertEqual(number["page"], 1)
+        self.assertEqual(total["page"], 2)
+        self.assertEqual(len(number["bbox"]), 4)
+        self.assertLess(number["bbox"][0], number["bbox"][2])
+        self.assertLess(number["bbox"][1], number["bbox"][3])
+        self.assertEqual(len(result.pages), 2)
 
 
 class ImageOcrTests(unittest.TestCase):
