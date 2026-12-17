@@ -14,6 +14,7 @@ from app.api.v1.auth import router as auth_router
 from app.api.v1.documents import router as documents_router
 from app.api.v1.jobs import router as jobs_router
 from app.api.v1.organizations import router as organizations_router
+from app.api.v1.reviews import router as reviews_router
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal, engine
 from app.services.document_intelligence import (
@@ -128,6 +129,11 @@ app.include_router(
 # Processing job routes
 app.include_router(
     jobs_router,
+    prefix="/api/v1",
+)
+# Human review routes
+app.include_router(
+    reviews_router,
     prefix="/api/v1",
 )
 # Organization management routes

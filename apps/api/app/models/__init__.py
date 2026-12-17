@@ -10,6 +10,7 @@ from app.models.oauth_account import OAuthAccount
 from app.models.organization import Organization
 from app.models.processing_job import ProcessingJob
 from app.models.rate_limit_counter import RateLimitCounter
+from app.models.review_event import ReviewEvent
 from app.models.user import User
 
 __all__ = [
@@ -24,5 +25,6 @@ __all__ = [
     "Organization",
     "ProcessingJob",
     "RateLimitCounter",
+    "ReviewEvent",
     "User",
 ]

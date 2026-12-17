@@ -174,6 +174,28 @@ and operation, and cascade-delete with their document.
 - Malformed keys return `400`. The Next.js BFF forwards the header for both
   routes.
 
+## Human review workflow
+
+Review state is independent from extraction status:
+
+- `GET /api/v1/reviews/queue?organization_id=...` lists processed documents
+  still `unvalidated` (oldest first) with pending/validated/rejected counts.
+- `POST /api/v1/documents/{id}/validate` accepts `status`
+  (`validated`/`rejected`/`unvalidated`), optional `note` and
+  `expected_version`. Rejecting requires a non-empty reason (`422`).
+  Approve/reject/unvalidate requires owner, admin, operator or reviewer.
+- `PATCH /api/v1/documents/{id}/structured-data` edits fields with the same
+  schema validation and optional `expected_version`.
+- Every decision or field edit increments `documents.review_version` and
+  appends to `review_events` (`action`, `field_name`, previous/new value,
+  comment, actor, timestamp). A stale `expected_version` returns `409` so
+  concurrent reviewers cannot overwrite each other. Reprocessing resets the
+  decision, records a `reset` event and increments the version.
+- `GET /api/v1/documents/{id}/review-events` returns the history. The
+  documents panel exposes a review queue shortcut and a side-by-side review
+  dialog with original text, editable fields, warnings, decision actions
+  and history.
+
 ## Processing limits and timeouts
 
 Extraction guards run in `document_processing.py` and fail cleanly with a
@@ -253,6 +275,7 @@ Additive migrations only. Current chain after `f45e7a982c96`:
 2d4ef15c81b8  add document intelligence fields
 6d6e488f2785  add extraction warnings and field metadata
 d2bf42de2eb4  add idempotency keys
+61bf3cf41fd5  add review events and version
 ```
 
 Run `alembic upgrade head` after pulling; `alembic check` must report no new

@@ -43,6 +43,7 @@ from app.core.permissions import (
 )
 from app.models.document import Document
 from app.models.membership import Membership
+from app.models.review_event import ReviewEvent
 from app.models.user import User
 from app.services.audit_service import record_audit_event
 from app.services.document_qa import ask_about_documents
@@ -90,11 +91,47 @@ class AskRequest(BaseModel):
 class ValidationRequest(BaseModel):
     status: Literal["validated", "rejected", "unvalidated"]
     note: str | None = Field(default=None, max_length=1000)
+    expected_version: int | None = Field(default=None, ge=0)
 
 
 class StructuredDataRequest(BaseModel):
     document_type: str | None = Field(default=None, max_length=40)
     structured_data: dict[str, Any] = Field(default_factory=dict)
+    expected_version: int | None = Field(default=None, ge=0)
+
+
+def ensure_review_version(
+    document: Document,
+    expected_version: int | None,
+) -> None:
+    """Reject optimistic-locking conflicts from concurrent reviewers."""
+
+    if (
+        expected_version is not None
+        and expected_version != document.review_version
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Document was changed by another reviewer; refresh and retry"
+            ),
+        )
+
+
+def serialize_review_event(event: ReviewEvent) -> dict:
+    return {
+        "id": str(event.id),
+        "document_id": str(event.document_id),
+        "actor_user_id": (
+            str(event.actor_user_id) if event.actor_user_id else None
+        ),
+        "action": event.action,
+        "field_name": event.field_name,
+        "previous_value": event.previous_value,
+        "new_value": event.new_value,
+        "comment": event.comment,
+        "created_at": event.created_at.isoformat(),
+    }
 
 
 async def get_organization_document(
@@ -175,6 +212,7 @@ def serialize_document(
             if document.validated_at
             else None
         ),
+        "review_version": document.review_version,
         "processing_error": processing_error,
         "processed_at": (
             document.processed_at.isoformat()
@@ -766,6 +804,7 @@ def document_summary_columns():
         Document.validation_status,
         Document.validated_by,
         Document.validated_at,
+        Document.review_version,
         Document.processing_error,
         Document.processed_at,
         Document.created_at,
@@ -811,6 +850,7 @@ def serialize_document_row(
             if row.validated_at
             else None
         ),
+        "review_version": row.review_version,
         "processing_error": processing_error,
         "processed_at": (
             row.processed_at.isoformat()
@@ -985,6 +1025,17 @@ async def validate_document(
             detail="Only processed documents can be validated",
         )
 
+    ensure_review_version(document, data.expected_version)
+
+    note = data.note.strip() if data.note else None
+
+    if data.status == "rejected" and not note:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A reason is required when rejecting a document",
+        )
+
+    previous_status = document.validation_status
     document.validation_status = data.status
 
     if data.status == "unvalidated":
@@ -994,6 +1045,26 @@ async def validate_document(
         document.validated_by = user.id
         document.validated_at = datetime.now(timezone.utc)
 
+    document.review_version += 1
+
+    action = {
+        "validated": "approve",
+        "rejected": "reject",
+        "unvalidated": "reset",
+    }[data.status]
+
+    db.add(
+        ReviewEvent(
+            organization_id=organization_id,
+            document_id=document.id,
+            actor_user_id=user.id,
+            action=action,
+            previous_value=previous_status,
+            new_value=data.status,
+            comment=note,
+        )
+    )
+
     await record_audit_event(
         db,
         "document.validation_changed",
@@ -1002,7 +1073,8 @@ async def validate_document(
         metadata={
             "document_id": str(document.id),
             "status": data.status,
-            "validation_note": data.note,
+            "validation_note": note,
+            "review_version": document.review_version,
             "ip_address": client_ip(request),
         },
     )
@@ -1043,12 +1115,18 @@ async def update_structured_data(
         "review documents",
     )
 
+    ensure_review_version(document, data.expected_version)
+
     if data.document_type is not None:
         if data.document_type not in SUPPORTED_DOCUMENT_TYPES:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Unknown document type",
             )
+
+    previous_structured = dict(document.structured_data or {})
+    previous_type = document.document_type
+    review_events: list[ReviewEvent] = []
 
     target_type = (
         data.document_type or document.document_type or "other"
@@ -1114,10 +1192,41 @@ async def update_structured_data(
             else:
                 metadata.pop(field_name, None)
 
+            review_events.append(
+                ReviewEvent(
+                    organization_id=organization_id,
+                    document_id=document.id,
+                    actor_user_id=user.id,
+                    action="edit",
+                    field_name=field_name,
+                    previous_value=previous_structured.get(field_name),
+                    new_value=normalized.get(field_name),
+                )
+            )
+
         document.field_metadata = metadata or None
 
     if data.document_type is not None:
         document.document_type = target_type
+
+        if previous_type != target_type:
+            review_events.append(
+                ReviewEvent(
+                    organization_id=organization_id,
+                    document_id=document.id,
+                    actor_user_id=user.id,
+                    action="edit",
+                    field_name="document_type",
+                    previous_value=previous_type,
+                    new_value=target_type,
+                )
+            )
+
+    if review_events:
+        document.review_version += 1
+
+        for event in review_events:
+            db.add(event)
 
     await record_audit_event(
         db,
@@ -1128,6 +1237,7 @@ async def update_structured_data(
             "document_id": str(document.id),
             "document_type": document.document_type,
             "fields": sorted(data.structured_data.keys()),
+            "review_version": document.review_version,
             "ip_address": client_ip(request),
         },
     )
@@ -1162,6 +1272,41 @@ async def get_document_text(
         "word_count": document.word_count,
         "extraction_method": document.extraction_method,
         "text": document.extracted_text or "",
+    }
+
+
+@router.get("/{document_id}/review-events")
+async def list_review_events(
+    document_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    limit: int = Query(default=100, ge=1, le=200),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the human review history of a document, newest first."""
+
+    await get_organization_document(
+        document_id, organization_id, user, db
+    )
+
+    rows = (
+        await db.execute(
+            select(ReviewEvent)
+            .where(
+                ReviewEvent.document_id == document_id,
+                ReviewEvent.organization_id == organization_id,
+            )
+            .order_by(
+                ReviewEvent.created_at.desc(),
+                ReviewEvent.id.desc(),
+            )
+            .limit(limit)
+        )
+    ).scalars().all()
+
+    return {
+        "document_id": str(document_id),
+        "events": [serialize_review_event(event) for event in rows],
     }
 
 
@@ -1224,11 +1369,25 @@ async def reprocess_document(
                 include_error_details=include_error_details,
             )
 
+    if document.validation_status != "unvalidated":
+        db.add(
+            ReviewEvent(
+                organization_id=organization_id,
+                document_id=document.id,
+                actor_user_id=user.id,
+                action="reset",
+                previous_value=document.validation_status,
+                new_value="unvalidated",
+                comment="Document reprocessed",
+            )
+        )
+
     document.status = "uploaded"
     document.processing_error = None
     document.validation_status = "unvalidated"
     document.validated_by = None
     document.validated_at = None
+    document.review_version += 1
 
     await requeue_document_job(
         db,
@@ -1243,6 +1402,7 @@ async def reprocess_document(
         organization_id=organization_id,
         metadata={
             "document_id": str(document.id),
+            "review_version": document.review_version,
             "ip_address": client_ip(request),
         },
     )

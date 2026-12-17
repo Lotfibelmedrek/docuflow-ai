@@ -908,7 +908,7 @@ Phase 1  [x] 1.1 [x] 1.2 [~] 1.3 [x] 1.4 [x] 1.5 [x] 1.6 [ ] 1.7 [~] 1.8
 Phase 2  [x] 2.1 [~] 2.2 [ ] 2.3 [ ] 2.4 [ ] 2.5 [ ] 2.6 [~] 2.7
 Phase 3  [x] 3.1 [~] 3.2 [x] 3.3 [x] 3.4 [~] 3.5 [x] 3.6
 Phase 4  [x] 4.1 [x] 4.2 [x] 4.3 [x] 4.4 [x] 4.5 [x] 4.6 [x] 4.7 [x] 4.8
-Phase 5  [ ] queue [ ] review UI [ ] edit [ ] approve/reject [ ] history
+Phase 5  [x] queue [x] review UI [x] edit [x] approve/reject [x] history
 Phase 6  [ ] chunk [ ] embed [ ] vector index [ ] hybrid retrieval [ ] citations [ ] injection tests [ ] eval
 Phase 7  [ ] invoices [ ] suppliers [ ] overdue [ ] confidence [ ] workload [ ] export
 Phase 8  [ ] logs [ ] metrics [ ] readiness [ ] backups [ ] prod images [ ] CI/CD [ ] security review [ ] load test
@@ -1018,6 +1018,19 @@ API calls against the running stack.
   `Idempotency-Key` handling, BFF header forwarding. Live: duplicate upload
   returned the same document with `Idempotency-Replayed: true`, reprocess replay
   matched, malformed key `400`, cross-document reprocess key reuse `409`.
+- **Phase 5** `review_events` table, `documents.review_version` optimistic
+  locking, `GET /reviews/queue` (pending counts and oldest-first queue),
+  `GET /documents/{id}/review-events`, expected-version checks on validate and
+  structured-data PATCH (`409` on stale), mandatory rejection reason (`422`),
+  and review events for edit/approve/reject/reset/reprocess. Documents panel
+  adds a review-queue shortcut and a side-by-side review dialog (original
+  text, editable fields with provenance, warnings, approve/reject/reopen and
+  history). Verified live: queue contained processed doc, edit incremented
+  version and recorded field event, stale PATCH `409`, approve recorded
+  `approve`, reject without reason `422`, reject with reason recorded comment,
+  reprocess reset recorded `reset`. Web: `tsc`, ESLint, `next build` green;
+  backend: 127 tests (incl. `test_review_workflow.py`), `compileall`,
+  `alembic check` clean at head `61bf3cf41fd5`.
 
 
 ---
@@ -1041,15 +1054,17 @@ API calls against the running stack.
 | DELETE | `/api/v1/auth/sessions/{id}` | yes | — | — |
 | POST | `/api/v1/auth/google/link` | yes | — | — |
 | GET | `/api/v1/documents` | yes | ✓ | any member |
-| POST | `/api/v1/documents/upload` | yes | ✓ | owner/admin/operator |
+| POST | `/api/v1/documents/upload` | yes | ✓ | owner/admin/operator (Idempotency-Key) |
 | GET | `/api/v1/documents/stats` | yes | ✓ | any member |
 | POST | `/api/v1/documents/ask` | yes | ✓ | any member |
 | GET | `/api/v1/documents/{id}` | yes | ✓ | any member |
 | GET | `/api/v1/documents/{id}/text` | yes | ✓ | any member |
 | GET | `/api/v1/documents/{id}/download` | yes | ✓ | any member |
-| POST | `/api/v1/documents/{id}/reprocess` | yes | ✓ | owner/admin/operator |
+| POST | `/api/v1/documents/{id}/reprocess` | yes | ✓ | owner/admin/operator (Idempotency-Key) |
 | POST | `/api/v1/documents/{id}/validate` | yes | ✓ | owner/admin/operator/reviewer |
 | PATCH | `/api/v1/documents/{id}/structured-data` | yes | ✓ | owner/admin/operator/reviewer |
+| GET | `/api/v1/documents/{id}/review-events` | yes | ✓ | any member |
+| GET | `/api/v1/reviews/queue` | yes | ✓ | any member |
 | GET | `/api/v1/jobs` | yes | ✓ | any member (errors masked) |
 | DELETE | `/api/v1/documents/{id}` | yes | ✓ | owner/admin/operator |
 | GET | `/api/v1/organizations/mine` | yes | — | — |

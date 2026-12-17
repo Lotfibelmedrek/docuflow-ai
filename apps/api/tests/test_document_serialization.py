@@ -35,6 +35,7 @@ def make_document(**overrides):
         "validation_status": "unvalidated",
         "validated_by": None,
         "validated_at": None,
+        "review_version": 0,
         "processed_at": datetime(2026, 12, 15, tzinfo=timezone.utc),
         "created_at": datetime(2026, 12, 15, tzinfo=timezone.utc),
     }

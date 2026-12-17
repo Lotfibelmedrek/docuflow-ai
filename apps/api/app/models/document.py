@@ -119,6 +119,15 @@ class Document(Base):
         DateTime(timezone=True), nullable=True
     )
 
+    # Optimistic locking for human review: every validation decision or
+    # structured-data edit increments this value and records a ReviewEvent.
+    review_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+
     # Cross-field validation findings (list of dicts) and per-field
     # provenance/confidence metadata (field -> {source, confidence}).
     extraction_warnings: Mapped[list | None] = mapped_column(

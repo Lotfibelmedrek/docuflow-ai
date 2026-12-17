@@ -52,6 +52,7 @@ export type ApiDocument = {
   validation_status: DocumentValidationStatus;
   validated_by: string | null;
   validated_at: string | null;
+  review_version: number;
   processing_error: string | null;
   processed_at: string | null;
   created_at: string;
@@ -122,11 +123,65 @@ export type DocumentListOptions = {
   sort?: string;
 };
 
+export type ReviewEvent = {
+  id: string;
+  document_id: string;
+  actor_user_id: string | null;
+  action: string;
+  field_name: string | null;
+  previous_value: unknown;
+  new_value: unknown;
+  comment: string | null;
+  created_at: string;
+};
+
+export type ReviewQueueResponse = {
+  organization_id: string;
+  total: number;
+  limit: number;
+  offset: number;
+  counts: {
+    pending: number;
+    validated: number;
+    rejected: number;
+  };
+  documents: ApiDocument[];
+};
+
 export type DocumentActionResult = {
   status: number;
   message?: string;
   detail?: string;
 };
+
+function errorDetail(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== "object" || !("detail" in payload)) {
+    return undefined;
+  }
+
+  const detail = (payload as { detail?: unknown }).detail;
+
+  if (typeof detail === "string") {
+    return detail;
+  }
+
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => {
+        if (item && typeof item === "object" && "msg" in item) {
+          const msg = (item as { msg?: unknown }).msg;
+          return typeof msg === "string" ? msg : null;
+        }
+
+        return typeof item === "string" ? item : null;
+      })
+      .filter((item): item is string => Boolean(item));
+
+    return messages.length ? messages.join("; ") : undefined;
+  }
+
+  return undefined;
+}
 
 async function requestJson<T>(
   path: string,
@@ -295,17 +350,33 @@ export async function validateDocument(
   documentId: string,
   status: DocumentValidationStatus,
   note?: string,
-): Promise<{ status: number; data: ApiDocument | null }> {
-  return requestJson<ApiDocument>(
+  expectedVersion?: number,
+): Promise<{
+  status: number;
+  data: ApiDocument | null;
+  detail?: string;
+}> {
+  const result = await requestJson<ApiDocument & { detail?: unknown }>(
     `/api/documents/${documentId}/validate?organization_id=${encodeURIComponent(
       organizationId,
     )}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status, note }),
+      body: JSON.stringify({
+        status,
+        note,
+        expected_version: expectedVersion,
+      }),
     },
   );
+  const succeeded = result.status >= 200 && result.status < 300;
+
+  return {
+    status: result.status,
+    data: succeeded ? result.data : null,
+    detail: succeeded ? undefined : errorDetail(result.data),
+  };
 }
 
 export async function updateStructuredData(
@@ -313,8 +384,13 @@ export async function updateStructuredData(
   documentId: string,
   structuredData: Record<string, unknown>,
   documentType?: DocumentType,
-): Promise<{ status: number; data: ApiDocument | null }> {
-  return requestJson<ApiDocument>(
+  expectedVersion?: number,
+): Promise<{
+  status: number;
+  data: ApiDocument | null;
+  detail?: string;
+}> {
+  const result = await requestJson<ApiDocument & { detail?: unknown }>(
     `/api/documents/${documentId}/structured-data?organization_id=${encodeURIComponent(
       organizationId,
     )}`,
@@ -324,8 +400,51 @@ export async function updateStructuredData(
       body: JSON.stringify({
         document_type: documentType,
         structured_data: structuredData,
+        expected_version: expectedVersion,
       }),
     },
+  );
+  const succeeded = result.status >= 200 && result.status < 300;
+
+  return {
+    status: result.status,
+    data: succeeded ? result.data : null,
+    detail: succeeded ? undefined : errorDetail(result.data),
+  };
+}
+
+export async function getReviewEvents(
+  organizationId: string,
+  documentId: string,
+): Promise<{
+  status: number;
+  data: { document_id: string; events: ReviewEvent[] } | null;
+}> {
+  return requestJson<{ document_id: string; events: ReviewEvent[] }>(
+    `/api/documents/${documentId}/review-events?organization_id=${encodeURIComponent(
+      organizationId,
+    )}`,
+  );
+}
+
+export async function getReviewQueue(
+  organizationId: string,
+  options: { limit?: number; offset?: number } = {},
+): Promise<{ status: number; data: ReviewQueueResponse | null }> {
+  const params = new URLSearchParams({
+    organization_id: organizationId,
+  });
+
+  if (typeof options.limit === "number") {
+    params.set("limit", String(options.limit));
+  }
+
+  if (typeof options.offset === "number" && options.offset > 0) {
+    params.set("offset", String(options.offset));
+  }
+
+  return requestJson<ReviewQueueResponse>(
+    `/api/reviews/queue?${params.toString()}`,
   );
 }
 
