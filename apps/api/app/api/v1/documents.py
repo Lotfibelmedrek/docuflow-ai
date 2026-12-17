@@ -1,15 +1,19 @@
 
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
+from typing import Any, Literal
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
-    BackgroundTasks,
     Depends,
     File,
     Form,
     HTTPException,
+    Query,
+    Request,
     UploadFile,
     status,
 )
@@ -24,17 +28,33 @@ from app.api.dependencies import (
     get_membership,
     require_membership_role,
 )
+from app.api.v1.auth import client_ip
 from app.core.database import get_db
 from app.core.config import settings
 from app.core.permissions import (
     DELETE_DOCUMENT_ROLES,
+    PROCESSING_DETAILS_ROLES,
     UPLOAD_DOCUMENT_ROLES,
+    VALIDATE_DOCUMENT_ROLES,
+    has_any_role,
 )
 from app.models.document import Document
+from app.models.membership import Membership
 from app.models.user import User
-from app.services.document_processing import process_document
+from app.services.audit_service import record_audit_event
+from app.services.document_intelligence import (
+    SUPPORTED_DOCUMENT_TYPES,
+)
 from app.services.document_qa import ask_about_documents
+from app.services.job_service import (
+    enqueue_job,
+    requeue_document_job,
+)
 from app.services.storage_service import get_s3_client
+from app.services.throttling import (
+    RateLimitExceeded,
+    enforce_rate_limit,
+)
 
 
 router = APIRouter(prefix="/documents", tags=["Documents"])
@@ -53,13 +73,23 @@ class AskRequest(BaseModel):
     organization_id: uuid.UUID
 
 
+class ValidationRequest(BaseModel):
+    status: Literal["validated", "rejected", "unvalidated"]
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class StructuredDataRequest(BaseModel):
+    document_type: str | None = Field(default=None, max_length=40)
+    structured_data: dict[str, Any] = Field(default_factory=dict)
+
+
 async def get_organization_document(
     document_id: uuid.UUID,
     organization_id: uuid.UUID,
     user: User,
     db: AsyncSession,
-) -> Document:
-    await get_membership(organization_id, user, db)
+) -> tuple[Document, Membership]:
+    membership = await get_membership(organization_id, user, db)
 
     result = await db.execute(
         select(Document).where(
@@ -76,10 +106,30 @@ async def get_organization_document(
             detail="Document not found",
         )
 
-    return document
+    return document, membership
 
 
-def serialize_document(document: Document) -> dict:
+GENERIC_PROCESSING_ERROR = (
+    "Processing failed. Retry the document to try again."
+)
+
+
+def serialize_document(
+    document: Document,
+    *,
+    include_error_details: bool = False,
+) -> dict:
+    """Return the JSON representation of a document.
+
+    Raw extraction errors can contain library internals or storage
+    details, so they are only returned to organization administrators.
+    """
+
+    processing_error = document.processing_error
+
+    if processing_error and not include_error_details:
+        processing_error = GENERIC_PROCESSING_ERROR
+
     return {
         "id": str(document.id),
         "organization_id": str(document.organization_id),
@@ -96,7 +146,20 @@ def serialize_document(document: Document) -> dict:
             if document.extracted_text
             else None
         ),
-        "processing_error": document.processing_error,
+        "document_type": document.document_type,
+        "language": document.language,
+        "classification_confidence": document.classification_confidence,
+        "structured_data": document.structured_data,
+        "validation_status": document.validation_status,
+        "validated_by": (
+            str(document.validated_by) if document.validated_by else None
+        ),
+        "validated_at": (
+            document.validated_at.isoformat()
+            if document.validated_at
+            else None
+        ),
+        "processing_error": processing_error,
         "processed_at": (
             document.processed_at.isoformat()
             if document.processed_at
@@ -119,9 +182,40 @@ def validate_file_signature(content: bytes, content_type: str) -> bool:
     return False
 
 
+def content_disposition(filename: str) -> str:
+    """Build an injection-safe ``Content-Disposition`` header value.
+
+    Quotes, backslashes, semicolons and control characters are removed so
+    a crafted filename cannot terminate the header or inject another one.
+    Non-ASCII names are also provided through RFC 5987 ``filename*``.
+    """
+
+    cleaned = "".join(
+        character
+        for character in filename
+        if character.isprintable()
+        and character not in '"\\;\r\n'
+    ).strip()
+
+    if not cleaned:
+        cleaned = "document"
+
+    ascii_fallback = (
+        cleaned.encode("ascii", "ignore")
+        .decode("ascii")
+        .strip()
+        or "document"
+    )
+
+    return (
+        f'attachment; filename="{ascii_fallback}"; '
+        f"filename*=UTF-8''{quote(cleaned, safe='')}"
+    )
+
+
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
 async def upload_document(
-    background_tasks: BackgroundTasks,
+    request: Request,
     organization_id: uuid.UUID = Form(...),
     file: UploadFile = File(...),
     user: User = Depends(get_current_user),
@@ -208,10 +302,30 @@ async def upload_document(
         )
 
         db.add(document)
+        await db.flush()
+
+        await record_audit_event(
+            db,
+            "document.uploaded",
+            actor_user_id=user.id,
+            organization_id=organization_id,
+            metadata={
+                "document_id": str(document_id),
+                "filename": filename,
+                "content_type": content_type,
+                "file_size": len(content),
+                "ip_address": client_ip(request),
+            },
+        )
+
+        await enqueue_job(
+            db,
+            document_id=document.id,
+            organization_id=organization_id,
+        )
+
         await db.commit()
         await db.refresh(document)
-
-        background_tasks.add_task(process_document, document.id)
 
         return serialize_document(document)
 
@@ -241,6 +355,28 @@ async def ask_documents(
     db: AsyncSession = Depends(get_db),
 ):
     await get_membership(data.organization_id, user, db)
+
+    try:
+        await enforce_rate_limit(
+            db,
+            bucket="documents.ask.user",
+            key=str(user.id),
+            limit=settings.ask_rate_limit_per_hour,
+            window_seconds=60 * 60,
+        )
+
+    except RateLimitExceeded as exc:
+        await db.commit()
+
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many assistant requests. Please try again later.",
+            headers={
+                "Retry-After": str(exc.retry_after_seconds),
+            },
+        ) from exc
+
+    await db.commit()
 
     return await ask_about_documents(
         db,
@@ -392,6 +528,34 @@ async def get_document_stats(
     )
     top_documents = top_result.scalars().all()
 
+    type_rows = (
+        await db.execute(
+            select(Document.document_type, func.count(Document.id))
+            .where(Document.organization_id == organization_id)
+            .group_by(Document.document_type)
+        )
+    ).all()
+    by_document_type = {
+        str(document_type or "unclassified"): int(count)
+        for document_type, count in type_rows
+    }
+
+    validation_rows = (
+        await db.execute(
+            select(
+                Document.validation_status,
+                func.count(Document.id),
+            )
+            .where(Document.organization_id == organization_id)
+            .group_by(Document.validation_status)
+        )
+    ).all()
+    by_validation_status = {
+        status: 0 for status in VALIDATION_STATUSES
+    }
+    for validation_status_value, count in validation_rows:
+        by_validation_status[str(validation_status_value)] = int(count)
+
     return {
         "organization_id": str(organization_id),
         "total": total,
@@ -401,6 +565,8 @@ async def get_document_stats(
             "processed": processed,
             "failed": int(failed or 0),
         },
+        "by_document_type": by_document_type,
+        "by_validation_status": by_validation_status,
         "processed_percentage": (
             round(processed * 100 / total, 1) if total else 0.0
         ),
@@ -448,25 +614,213 @@ async def get_document_stats(
     }
 
 
+DOCUMENT_STATUSES = {
+    "uploaded",
+    "processing",
+    "processed",
+    "failed",
+}
+
+VALIDATION_STATUSES = {"unvalidated", "validated", "rejected"}
+
+MAX_PAGE_SIZE = 100
+
+SORTABLE_COLUMNS = {
+    "created_at": Document.created_at,
+    "processed_at": Document.processed_at,
+    "filename": Document.filename,
+    "file_size": Document.file_size,
+    "status": Document.status,
+    "document_type": Document.document_type,
+    "validation_status": Document.validation_status,
+}
+
+
+def escape_like(value: str) -> str:
+    """Escape LIKE wildcards so user input matches literally."""
+
+    return (
+        value.replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+
+
+def document_summary_columns():
+    """Columns needed by the UI, without loading the full extracted text."""
+
+    return (
+        Document.id,
+        Document.organization_id,
+        Document.uploaded_by,
+        Document.filename,
+        Document.content_type,
+        Document.file_size,
+        Document.status,
+        Document.page_count,
+        Document.word_count,
+        Document.extraction_method,
+        func.substr(Document.extracted_text, 1, 300).label(
+            "text_preview"
+        ),
+        Document.document_type,
+        Document.language,
+        Document.classification_confidence,
+        Document.structured_data,
+        Document.validation_status,
+        Document.validated_by,
+        Document.validated_at,
+        Document.processing_error,
+        Document.processed_at,
+        Document.created_at,
+    )
+
+
+def serialize_document_row(
+    row,
+    *,
+    include_error_details: bool = False,
+) -> dict:
+    processing_error = row.processing_error
+
+    if processing_error and not include_error_details:
+        processing_error = GENERIC_PROCESSING_ERROR
+
+    return {
+        "id": str(row.id),
+        "organization_id": str(row.organization_id),
+        "uploaded_by": (
+            str(row.uploaded_by) if row.uploaded_by else None
+        ),
+        "filename": row.filename,
+        "content_type": row.content_type,
+        "file_size": row.file_size,
+        "status": row.status,
+        "page_count": row.page_count,
+        "word_count": row.word_count,
+        "extraction_method": row.extraction_method,
+        "text_preview": row.text_preview,
+        "document_type": row.document_type,
+        "language": row.language,
+        "classification_confidence": row.classification_confidence,
+        "structured_data": row.structured_data,
+        "validation_status": row.validation_status,
+        "validated_by": (
+            str(row.validated_by) if row.validated_by else None
+        ),
+        "validated_at": (
+            row.validated_at.isoformat()
+            if row.validated_at
+            else None
+        ),
+        "processing_error": processing_error,
+        "processed_at": (
+            row.processed_at.isoformat()
+            if row.processed_at
+            else None
+        ),
+        "created_at": row.created_at.isoformat(),
+    }
+
+
 @router.get("")
 async def list_documents(
     organization_id: uuid.UUID,
+    status_filter: str | None = Query(default=None, alias="status"),
+    search: str | None = Query(default=None, alias="q", max_length=120),
+    document_type: str | None = Query(default=None, max_length=40),
+    validation_status: str | None = Query(default=None, max_length=20),
+    limit: int = Query(default=25, ge=1, le=MAX_PAGE_SIZE),
+    offset: int = Query(default=0, ge=0),
+    sort: str = Query(default="created_at:desc", max_length=40),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_membership(organization_id, user, db)
+    """List documents with server-side pagination, filtering and sorting."""
 
-    result = await db.execute(
-        select(Document)
-        .where(Document.organization_id == organization_id)
-        .order_by(Document.created_at.desc())
+    membership = await get_membership(organization_id, user, db)
+
+    filters = [Document.organization_id == organization_id]
+
+    if status_filter is not None:
+        if status_filter not in DOCUMENT_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unknown document status filter",
+            )
+
+        filters.append(Document.status == status_filter)
+
+    if document_type is not None:
+        if document_type not in SUPPORTED_DOCUMENT_TYPES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unknown document type filter",
+            )
+
+        filters.append(Document.document_type == document_type)
+
+    if validation_status is not None:
+        if validation_status not in VALIDATION_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unknown validation status filter",
+            )
+
+        filters.append(
+            Document.validation_status == validation_status
+        )
+
+    if search and search.strip():
+        pattern = f"%{escape_like(search.strip())}%"
+        filters.append(
+            Document.filename.ilike(pattern, escape="\\")
+        )
+
+    field, separator, direction = sort.partition(":")
+    column = SORTABLE_COLUMNS.get(field)
+
+    if column is None or separator != ":" or direction not in (
+        "asc",
+        "desc",
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid sort expression",
+        )
+
+    ordering = column.desc() if direction == "desc" else column.asc()
+
+    total = await db.scalar(
+        select(func.count())
+        .select_from(Document)
+        .where(*filters)
     )
 
-    documents = result.scalars().all()
+    result = await db.execute(
+        select(*document_summary_columns())
+        .where(*filters)
+        .order_by(ordering, Document.created_at.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+
+    include_details = has_any_role(
+        membership.role,
+        PROCESSING_DETAILS_ROLES,
+    )
 
     return {
-        "total": len(documents),
-        "documents": [serialize_document(doc) for doc in documents],
+        "total": int(total or 0),
+        "limit": limit,
+        "offset": offset,
+        "documents": [
+            serialize_document_row(
+                row,
+                include_error_details=include_details,
+            )
+            for row in result.all()
+        ],
     }
 
 
@@ -477,11 +831,172 @@ async def get_document(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    document = await get_organization_document(
-        document_id, organization_id, user, db
+    membership = await get_membership(organization_id, user, db)
+
+    result = await db.execute(
+        select(*document_summary_columns()).where(
+            Document.id == document_id,
+            Document.organization_id == organization_id,
+        )
     )
 
-    return serialize_document(document)
+    row = result.one_or_none()
+
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    return serialize_document_row(
+        row,
+        include_error_details=has_any_role(
+            membership.role,
+            PROCESSING_DETAILS_ROLES,
+        ),
+    )
+
+
+@router.post("/{document_id}/validate")
+async def validate_document(
+    document_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    data: ValidationRequest,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Record a human review decision for a processed document."""
+
+    document, membership = await get_organization_document(
+        document_id,
+        organization_id,
+        user,
+        db,
+    )
+
+    require_membership_role(
+        membership,
+        VALIDATE_DOCUMENT_ROLES,
+        "review documents",
+    )
+
+    if data.status != "unvalidated" and document.status != "processed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only processed documents can be validated",
+        )
+
+    document.validation_status = data.status
+
+    if data.status == "unvalidated":
+        document.validated_by = None
+        document.validated_at = None
+    else:
+        document.validated_by = user.id
+        document.validated_at = datetime.now(timezone.utc)
+
+    await record_audit_event(
+        db,
+        "document.validation_changed",
+        actor_user_id=user.id,
+        organization_id=organization_id,
+        metadata={
+            "document_id": str(document.id),
+            "status": data.status,
+            "validation_note": data.note,
+            "ip_address": client_ip(request),
+        },
+    )
+
+    await db.commit()
+    await db.refresh(document)
+
+    return serialize_document(
+        document,
+        include_error_details=has_any_role(
+            membership.role,
+            PROCESSING_DETAILS_ROLES,
+        ),
+    )
+
+
+@router.patch("/{document_id}/structured-data")
+async def update_structured_data(
+    document_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    data: StructuredDataRequest,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Correct the extracted fields after a human review."""
+
+    document, membership = await get_organization_document(
+        document_id,
+        organization_id,
+        user,
+        db,
+    )
+
+    require_membership_role(
+        membership,
+        VALIDATE_DOCUMENT_ROLES,
+        "review documents",
+    )
+
+    if data.document_type is not None:
+        if data.document_type not in SUPPORTED_DOCUMENT_TYPES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unknown document type",
+            )
+
+        document.document_type = data.document_type
+
+    if data.structured_data:
+        try:
+            serialized = json.dumps(data.structured_data)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="structured_data must be JSON serializable",
+            ) from exc
+
+        if len(serialized) > 20_000:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="structured_data is too large",
+            )
+
+        document.structured_data = {
+            **(document.structured_data or {}),
+            **data.structured_data,
+        }
+
+    await record_audit_event(
+        db,
+        "document.structured_data_updated",
+        actor_user_id=user.id,
+        organization_id=organization_id,
+        metadata={
+            "document_id": str(document.id),
+            "document_type": document.document_type,
+            "fields": sorted(data.structured_data.keys()),
+            "ip_address": client_ip(request),
+        },
+    )
+
+    await db.commit()
+    await db.refresh(document)
+
+    return serialize_document(
+        document,
+        include_error_details=has_any_role(
+            membership.role,
+            PROCESSING_DETAILS_ROLES,
+        ),
+    )
 
 
 @router.get("/{document_id}/text")
@@ -491,7 +1006,7 @@ async def get_document_text(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    document = await get_organization_document(
+    document, _membership = await get_organization_document(
         document_id, organization_id, user, db
     )
 
@@ -512,7 +1027,7 @@ async def get_document_text(
 async def reprocess_document(
     document_id: uuid.UUID,
     organization_id: uuid.UUID,
-    background_tasks: BackgroundTasks,
+    request: Request,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -524,28 +1039,54 @@ async def reprocess_document(
         "reprocess documents",
     )
 
-    document = await get_organization_document(
+    document, _ = await get_organization_document(
         document_id, organization_id, user, db
     )
 
     document.status = "uploaded"
     document.processing_error = None
+    document.validation_status = "unvalidated"
+    document.validated_by = None
+    document.validated_at = None
+
+    await requeue_document_job(
+        db,
+        document_id=document.id,
+        organization_id=organization_id,
+    )
+
+    await record_audit_event(
+        db,
+        "document.reprocess_requested",
+        actor_user_id=user.id,
+        organization_id=organization_id,
+        metadata={
+            "document_id": str(document.id),
+            "ip_address": client_ip(request),
+        },
+    )
+
     await db.commit()
     await db.refresh(document)
 
-    background_tasks.add_task(process_document, document.id)
-
-    return serialize_document(document)
+    return serialize_document(
+        document,
+        include_error_details=has_any_role(
+            membership.role,
+            PROCESSING_DETAILS_ROLES,
+        ),
+    )
 
 
 @router.get("/{document_id}/download")
 async def download_document(
     document_id: uuid.UUID,
     organization_id: uuid.UUID,
+    request: Request,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    document = await get_organization_document(
+    document, _membership = await get_organization_document(
         document_id, organization_id, user, db
     )
 
@@ -558,8 +1099,8 @@ async def download_document(
             Params={
                 "Bucket": settings.s3_bucket_name,
                 "Key": document.storage_key,
-                "ResponseContentDisposition": (
-                    f'attachment; filename="{document.filename}"'
+                "ResponseContentDisposition": content_disposition(
+                    document.filename
                 ),
             },
             ExpiresIn=60,
@@ -570,6 +1111,19 @@ async def download_document(
             detail="Document storage is temporarily unavailable",
         )
 
+    await record_audit_event(
+        db,
+        "document.downloaded",
+        actor_user_id=user.id,
+        organization_id=organization_id,
+        metadata={
+            "document_id": str(document.id),
+            "ip_address": client_ip(request),
+        },
+    )
+
+    await db.commit()
+
     return RedirectResponse(url=url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
 
 
@@ -577,6 +1131,7 @@ async def download_document(
 async def delete_document(
     document_id: uuid.UUID,
     organization_id: uuid.UUID,
+    request: Request,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -588,7 +1143,7 @@ async def delete_document(
         "delete documents",
     )
 
-    document = await get_organization_document(
+    document, _ = await get_organization_document(
         document_id, organization_id, user, db
     )
 
@@ -599,6 +1154,18 @@ async def delete_document(
             client.delete_object,
             Bucket=settings.s3_bucket_name,
             Key=document.storage_key,
+        )
+
+        await record_audit_event(
+            db,
+            "document.deleted",
+            actor_user_id=user.id,
+            organization_id=organization_id,
+            metadata={
+                "document_id": str(document.id),
+                "filename": document.filename,
+                "ip_address": client_ip(request),
+            },
         )
 
         await db.delete(document)

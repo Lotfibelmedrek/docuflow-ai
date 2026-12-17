@@ -4,6 +4,19 @@ export type DocumentRecordStatus =
   | "processed"
   | "failed";
 
+export type DocumentType =
+  | "invoice"
+  | "purchase_order"
+  | "quote"
+  | "receipt"
+  | "contract"
+  | "other";
+
+export type DocumentValidationStatus =
+  | "unvalidated"
+  | "validated"
+  | "rejected";
+
 export type ApiDocument = {
   id: string;
   organization_id: string;
@@ -16,6 +29,13 @@ export type ApiDocument = {
   word_count: number | null;
   extraction_method: string | null;
   text_preview: string | null;
+  document_type: DocumentType | null;
+  language: string | null;
+  classification_confidence: number | null;
+  structured_data: Record<string, unknown> | null;
+  validation_status: DocumentValidationStatus;
+  validated_by: string | null;
+  validated_at: string | null;
   processing_error: string | null;
   processed_at: string | null;
   created_at: string;
@@ -71,7 +91,19 @@ export type DocumentStats = {
 
 export type DocumentListResponse = {
   total: number;
+  limit?: number;
+  offset?: number;
   documents: ApiDocument[];
+};
+
+export type DocumentListOptions = {
+  limit?: number;
+  offset?: number;
+  q?: string;
+  status?: DocumentRecordStatus;
+  documentType?: DocumentType;
+  validationStatus?: DocumentValidationStatus;
+  sort?: string;
 };
 
 export type DocumentActionResult = {
@@ -103,11 +135,42 @@ async function requestJson<T>(
 
 export async function listDocuments(
   organizationId: string,
+  options: DocumentListOptions = {},
 ): Promise<{ status: number; data: DocumentListResponse | null }> {
+  const params = new URLSearchParams({
+    organization_id: organizationId,
+  });
+
+  if (typeof options.limit === "number") {
+    params.set("limit", String(options.limit));
+  }
+
+  if (typeof options.offset === "number" && options.offset > 0) {
+    params.set("offset", String(options.offset));
+  }
+
+  if (options.q) {
+    params.set("q", options.q);
+  }
+
+  if (options.status) {
+    params.set("status", options.status);
+  }
+
+  if (options.documentType) {
+    params.set("document_type", options.documentType);
+  }
+
+  if (options.validationStatus) {
+    params.set("validation_status", options.validationStatus);
+  }
+
+  if (options.sort) {
+    params.set("sort", options.sort);
+  }
+
   const result = await requestJson<DocumentListResponse>(
-    `/api/documents?organization_id=${encodeURIComponent(
-      organizationId,
-    )}`,
+    `/api/documents?${params.toString()}`,
   );
 
   return { status: result.status, data: result.data };
@@ -209,6 +272,45 @@ export async function reprocessDocument(
         ? result.data.detail
         : undefined,
   };
+}
+
+export async function validateDocument(
+  organizationId: string,
+  documentId: string,
+  status: DocumentValidationStatus,
+  note?: string,
+): Promise<{ status: number; data: ApiDocument | null }> {
+  return requestJson<ApiDocument>(
+    `/api/documents/${documentId}/validate?organization_id=${encodeURIComponent(
+      organizationId,
+    )}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status, note }),
+    },
+  );
+}
+
+export async function updateStructuredData(
+  organizationId: string,
+  documentId: string,
+  structuredData: Record<string, unknown>,
+  documentType?: DocumentType,
+): Promise<{ status: number; data: ApiDocument | null }> {
+  return requestJson<ApiDocument>(
+    `/api/documents/${documentId}/structured-data?organization_id=${encodeURIComponent(
+      organizationId,
+    )}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        document_type: documentType,
+        structured_data: structuredData,
+      }),
+    },
+  );
 }
 
 export async function getDocumentStats(

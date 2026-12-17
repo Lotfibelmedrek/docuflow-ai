@@ -25,12 +25,19 @@ const memberRoles: OrganizationRole[] = [
   "viewer",
 ];
 
-export default function SettingsPanel() {
+type SettingsPanelProps = {
+  activeOrganizationId?: string;
+};
+
+export default function SettingsPanel({
+  activeOrganizationId,
+}: SettingsPanelProps) {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [workspace, setWorkspace] = useState<WorkspaceSummary | null>(
     null,
   );
   const [members, setMembers] = useState<OrganizationMember[]>([]);
+  const [membersRestricted, setMembersRestricted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -57,14 +64,35 @@ export default function SettingsPanel() {
     }
 
     const activeWorkspace =
+      (activeOrganizationId
+        ? organizations.data.find(
+            (item) => item.id === activeOrganizationId,
+          )
+        : undefined) ??
       organizations.data.find(
         (item) => item.is_active !== false,
-      ) ?? organizations.data[0] ?? null;
+      ) ??
+      organizations.data[0] ??
+      null;
 
     setWorkspaces(organizations.data);
     setWorkspace(activeWorkspace);
 
     if (!activeWorkspace) {
+      setMembers([]);
+      setMembersRestricted(false);
+      setLoading(false);
+
+      return;
+    }
+
+    const canManageMembers =
+      activeWorkspace.role === "owner" ||
+      activeWorkspace.role === "admin";
+
+    setMembersRestricted(!canManageMembers);
+
+    if (!canManageMembers) {
       setMembers([]);
       setLoading(false);
 
@@ -81,7 +109,7 @@ export default function SettingsPanel() {
     }
 
     setLoading(false);
-  }, []);
+  }, [activeOrganizationId]);
 
   useEffect(() => {
     // The workspace and its members are loaded from the backend on mount.
@@ -305,6 +333,11 @@ export default function SettingsPanel() {
             <div className="empty-state">Loading members...</div>
           ) : error ? (
             <div className="empty-state">{error}</div>
+          ) : membersRestricted ? (
+            <div className="empty-state">
+              Only workspace owners and admins can view or manage
+              members.
+            </div>
           ) : members.length === 0 ? (
             <div className="empty-state">
               No members found for this workspace.

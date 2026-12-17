@@ -46,6 +46,24 @@ class Settings(BaseSettings):
     login_ip_max_attempts: int = 25
     login_lockout_minutes: int = 15
 
+    # Abuse protection for endpoints that send email or call the LLM.
+    # Counters are stored in PostgreSQL (table rate_limit_counters).
+    # Set a limit to 0 to disable that specific limit.
+    register_rate_limit_per_hour: int = 10
+    email_request_rate_limit_per_15_minutes: int = 3
+    email_request_ip_rate_limit_per_15_minutes: int = 15
+    google_login_rate_limit_per_15_minutes: int = 30
+    ask_rate_limit_per_hour: int = 60
+
+    # Durable document-processing jobs. Jobs are stored in PostgreSQL and
+    # executed by the in-process worker started with the API. A separate
+    # worker process can reuse the same job service later.
+    processing_job_max_attempts: int = 3
+    processing_job_backoff_seconds: int = 30
+    processing_worker_concurrency: int = 1
+    processing_worker_poll_seconds: float = 2.0
+    processing_worker_enabled: bool = True
+
     # Comma-separated list of allowed browser origins for the API.
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 

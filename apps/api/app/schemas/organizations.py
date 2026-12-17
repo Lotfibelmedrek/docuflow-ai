@@ -46,11 +46,14 @@ class OrganizationDetailResponse(BaseModel):
 
 
 class AddMemberRequest(BaseModel):
-    """Invite / add an email address to the organization."""
+    """Add an existing user to the organization with a role.
+
+    ``owner`` is intentionally not accepted here: ownership is only
+    granted through ``POST /organizations/{id}/transfer``.
+    """
 
     email: EmailStr
     role: Literal[
-        "owner",
         "admin",
         "operator",
         "reviewer",
@@ -65,10 +68,9 @@ class TransferOwnershipRequest(BaseModel):
 
 
 class ChangeMemberRoleRequest(BaseModel):
-    """Change a membership role."""
+    """Change a membership role (ownership requires a transfer)."""
 
     role: Literal[
-        "owner",
         "admin",
         "operator",
         "reviewer",

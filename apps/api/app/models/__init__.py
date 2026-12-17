@@ -7,6 +7,8 @@ from app.models.login_attempt import LoginAttempt
 from app.models.membership import Membership
 from app.models.oauth_account import OAuthAccount
 from app.models.organization import Organization
+from app.models.processing_job import ProcessingJob
+from app.models.rate_limit_counter import RateLimitCounter
 from app.models.user import User
 
 __all__ = [
@@ -18,5 +20,7 @@ __all__ = [
     "Membership",
     "OAuthAccount",
     "Organization",
+    "ProcessingJob",
+    "RateLimitCounter",
     "User",
 ]

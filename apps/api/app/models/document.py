@@ -6,13 +6,14 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
     String,
     Text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -27,6 +28,20 @@ class Document(Base):
             name="valid_document_status",
         ),
         Index("ix_documents_organization_created", "organization_id", "created_at"),
+        Index(
+            "ix_documents_organization_type",
+            "organization_id",
+            "document_type",
+        ),
+        Index(
+            "ix_documents_organization_validation",
+            "organization_id",
+            "validation_status",
+        ),
+        CheckConstraint(
+            "validation_status IN ('unvalidated', 'validated', 'rejected')",
+            name="valid_document_validation_status",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -73,6 +88,37 @@ class Document(Base):
         DateTime(timezone=True), nullable=True
     )
 
+    # Document intelligence (see app.services.document_intelligence).
+    # Classification and structured fields are best-effort: a document
+    # whose extraction succeeded is still usable without them.
+    document_type: Mapped[str | None] = mapped_column(
+        String(40), nullable=True
+    )
+    language: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    classification_confidence: Mapped[float | None] = mapped_column(
+        Float, nullable=True
+    )
+    structured_data: Mapped[dict | None] = mapped_column(
+        JSONB, nullable=True
+    )
+
+    # Human validation workflow, independent from extraction status.
+    # "unvalidated" (default) -> "validated" | "rejected".
+    validation_status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="unvalidated",
+        server_default="unvalidated",
+    )
+    validated_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    validated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -80,4 +126,4 @@ class Document(Base):
     )
 
     organization = relationship("Organization")
-    uploader = relationship("User")
+    uploader = relationship("User", foreign_keys=[uploaded_by])

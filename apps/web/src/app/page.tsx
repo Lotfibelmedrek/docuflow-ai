@@ -456,6 +456,9 @@ export default function DashboardPage() {
     workspaceRole === "admin" ||
     workspaceRole === "operator";
 
+  const canReviewDocuments =
+    canManageDocuments || workspaceRole === "reviewer";
+
   const analyticsMethodTotal = documentStats
     ? documentStats.native_count +
       documentStats.ocr_count +
@@ -852,12 +855,12 @@ export default function DashboardPage() {
 
               </div>
 
-              {/* NEEDS REVIEW */}
+              {/* FAILED */}
 
               <div className="stat-card">
 
                 <div className="stat-top">
-                  <span>Needs review</span>
+                  <span>Failed</span>
 
                   <div className="stat-icon orange">
                     <AlertCircle size={19} />
@@ -872,10 +875,10 @@ export default function DashboardPage() {
 
                 <div className="stat-footer">
                   <span className="trend-neutral">
-                    Pending
+                    Retryable
                   </span>
 
-                  <span>human verification</span>
+                  <span>processing errors</span>
                 </div>
 
               </div>
@@ -929,6 +932,7 @@ export default function DashboardPage() {
                 organizationName={workspaceName}
                 canUpload={canManageDocuments}
                 canDelete={canManageDocuments}
+                canReview={canReviewDocuments}
                 compact
                 onViewAll={() =>
                   handleNavigation("Documents")
@@ -1006,7 +1010,7 @@ export default function DashboardPage() {
 
                     <div>
                       <span className="legend-dot orange-dot" />
-                      <span>In review</span>
+                      <span>Failed</span>
                       <strong>
                         {documentStats
                           ? formatCount(documentStats.by_status.failed)
@@ -1157,6 +1161,7 @@ export default function DashboardPage() {
                 organizationName={workspaceName}
                 canUpload={canManageDocuments}
                 canDelete={canManageDocuments}
+                canReview={canReviewDocuments}
               />
 
             </section>
@@ -1164,7 +1169,9 @@ export default function DashboardPage() {
           </div>
 
         ) : activeSection === "Settings" ? (
-          <SettingsPanel />
+          <SettingsPanel
+            activeOrganizationId={activeWorkspace?.id}
+          />
         ) : activeSection === "Processing" ? (
 
           /* =================================

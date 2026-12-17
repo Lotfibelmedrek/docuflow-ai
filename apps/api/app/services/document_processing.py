@@ -12,6 +12,10 @@ from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.models.document import Document
 from app.services.audit_service import record_audit_event
+from app.services.document_intelligence import (
+    analyze_document,
+    analyze_document_deterministic,
+)
 from app.services.storage_service import get_s3_client
 
 # Cap stored text so a pathological file cannot bloat the database.
@@ -218,6 +222,28 @@ async def process_document(document_id: uuid.UUID) -> None:
         document.processing_error = None
         document.processed_at = datetime.now(timezone.utc)
 
+        # Classification and structured fields are best-effort: a
+        # provider outage must not turn a successful extraction into a
+        # failed document.
+        try:
+            analysis = await analyze_document(
+                document.filename,
+                result.text,
+            )
+        except Exception:
+            analysis = analyze_document_deterministic(
+                document.filename,
+                result.text,
+            )
+
+        document.document_type = analysis.document_type
+        document.language = analysis.language
+        document.classification_confidence = analysis.confidence
+        document.structured_data = analysis.structured_data or None
+        document.validation_status = "unvalidated"
+        document.validated_by = None
+        document.validated_at = None
+
         await record_audit_event(
             db,
             "document.processed",
@@ -228,6 +254,9 @@ async def process_document(document_id: uuid.UUID) -> None:
                 "page_count": result.page_count,
                 "word_count": document.word_count,
                 "method": result.method,
+                "document_type": analysis.document_type,
+                "language": analysis.language,
+                "analysis_source": analysis.source,
             },
         )
         await db.commit()

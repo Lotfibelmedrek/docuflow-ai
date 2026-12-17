@@ -1,4 +1,6 @@
 
+import asyncio
+
 from contextlib import asynccontextmanager
 from urllib.request import Request, urlopen
 
@@ -10,11 +12,23 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.auth import router as auth_router
 from app.api.v1.documents import router as documents_router
+from app.api.v1.jobs import router as jobs_router
 from app.api.v1.organizations import router as organizations_router
 from app.core.config import settings
-from app.core.database import engine
-from app.services.document_processing import schedule_pending_documents
+from app.core.database import AsyncSessionLocal, engine
+from app.services.document_intelligence import (
+    backfill_document_intelligence,
+)
+from app.services.job_service import (
+    enqueue_missing_jobs,
+    requeue_stale_jobs,
+)
 from app.services.storage_service import ensure_bucket_exists
+from app.services.throttling import purge_expired_counters
+from app.workers.processing_worker import (
+    start_processing_workers,
+    stop_processing_workers,
+)
 
 
 @asynccontextmanager
@@ -26,15 +40,40 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
 
-    # Resume document extraction for files uploaded before a restart
-    # (or interrupted while processing). Failures here must not block
-    # startup either; affected documents can be reprocessed manually.
+    # Resume durable extraction: abandon jobs left by a crashed process,
+    # backfill jobs for documents that have none, then start the worker
+    # slots. Failures here must not block startup.
     try:
-        await schedule_pending_documents()
+        async with AsyncSessionLocal() as db:
+            await requeue_stale_jobs(db)
+            await enqueue_missing_jobs(db)
     except Exception:
         pass
 
+    # Rate-limit counters are only useful for their window; drop the
+    # rows that expired more than a day ago so the table stays small.
+    try:
+        async with AsyncSessionLocal() as db:
+            await purge_expired_counters(db)
+    except Exception:
+        pass
+
+    workers = start_processing_workers()
+
+    async def _backfill_intelligence() -> None:
+        try:
+            async with AsyncSessionLocal() as db:
+                await backfill_document_intelligence(db)
+        except Exception:
+            pass
+
+    backfill_task = asyncio.create_task(_backfill_intelligence())
+
     yield
+
+    backfill_task.cancel()
+    await asyncio.gather(backfill_task, return_exceptions=True)
+    await stop_processing_workers(workers)
 
     await engine.dispose()
 
@@ -84,6 +123,11 @@ app.include_router(
 # Documents routes
 app.include_router(
     documents_router,
+    prefix="/api/v1",
+)
+# Processing job routes
+app.include_router(
+    jobs_router,
     prefix="/api/v1",
 )
 # Organization management routes

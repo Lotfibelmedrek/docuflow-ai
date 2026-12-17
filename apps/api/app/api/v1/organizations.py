@@ -16,7 +16,11 @@ from app.api.dependencies import (
     require_membership_role,
 )
 from app.core.database import get_db
-from app.core.permissions import MANAGE_ORGANIZATION_ROLES
+from app.core.permissions import (
+    MANAGE_ORGANIZATION_ROLES,
+    can_assign_role,
+    can_modify_member,
+)
 from app.services.audit_service import record_audit_event
 from app.models.membership import Membership
 from app.models.organization import Organization
@@ -168,6 +172,15 @@ async def add_organization_member(
         "manage organization members",
     )
 
+    if not can_assign_role(membership.role, data.role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "You cannot grant this role. "
+                "Only the organization owner can assign administrators."
+            ),
+        )
+
     email = data.email.strip().lower()
 
     member = await db.scalar(
@@ -263,10 +276,28 @@ async def change_organization_member_role(
             detail="Membership not found",
         )
 
-    if str(target.role) == "owner" and data.role != "owner":
+    # Ownership is never reassigned through this endpoint: the owner
+    # must use the explicit transfer flow, which also demotes the
+    # previous owner atomically.
+    if str(target.role) == "owner":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The organization owner cannot be demoted",
+            detail=(
+                "Organization ownership cannot be changed here. "
+                "Use the ownership transfer endpoint instead."
+            ),
+        )
+
+    if not can_modify_member(membership.role, target.role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You cannot modify this member",
+        )
+
+    if not can_assign_role(membership.role, data.role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You cannot grant this role",
         )
 
     previous_role = str(target.role)
@@ -329,6 +360,12 @@ async def remove_organization_member(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Membership not found",
+        )
+
+    if not can_modify_member(membership.role, target.role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You cannot remove this member",
         )
 
     if str(target.role) == "owner" and str(target.organization_id) == str(

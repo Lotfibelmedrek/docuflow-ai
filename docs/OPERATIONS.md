@@ -112,8 +112,85 @@ verification.
 Security-relevant events are stored in `audit_events` (`event_type`,
 `actor_user_id`, `target_user_id`, `organization_id`, `metadata_json`,
 `created_at`). Covered events include registration, login success/failure,
-lockout, email verification, password reset, logout, refresh-token reuse and
-organization membership changes.
+lockout, email verification, password reset, logout, refresh-token reuse,
+organization membership changes and document upload/download/delete/
+reprocess/validation.
+
+## Rate limiting and quotas
+
+Abuse protection counters live in PostgreSQL (`rate_limit_counters`, one row
+per bucket + key) because the app already depends on the database and does not
+require Redis for correctness. Expired counters are purged at startup.
+
+| Setting | Default | Protects |
+| --- | --- | --- |
+| `REGISTER_RATE_LIMIT_PER_HOUR` | 10 | registrations per client IP |
+| `EMAIL_REQUEST_RATE_LIMIT_PER_15_MINUTES` | 3 | resend / forgot-password per email |
+| `EMAIL_REQUEST_IP_RATE_LIMIT_PER_15_MINUTES` | 15 | resend / forgot-password per IP |
+| `GOOGLE_LOGIN_RATE_LIMIT_PER_15_MINUTES` | 30 | Google ID-token exchanges per IP |
+| `ASK_RATE_LIMIT_PER_HOUR` | 60 | assistant questions per user |
+
+A limit of `0` disables that counter. Exceeding a limit returns `429` with a
+`Retry-After` header in seconds. Login lockout (`LOGIN_MAX_ATTEMPTS`,
+`LOGIN_IP_MAX_ATTEMPTS`, `LOGIN_LOCKOUT_MINUTES`) is separate and already
+applies to password logins.
+
+## Durable document processing
+
+Uploads and reprocess requests enqueue a row in `processing_jobs` instead of
+running extraction in a request background task. The API starts an in-process
+asyncio worker (`app/workers/processing_worker.py`) with these settings:
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `PROCESSING_WORKER_ENABLED` | true | start worker slots with the API |
+| `PROCESSING_WORKER_CONCURRENCY` | 1 | documents processed in parallel |
+| `PROCESSING_WORKER_POLL_SECONDS` | 2.0 | idle poll interval |
+| `PROCESSING_JOB_MAX_ATTEMPTS` | 3 | attempts before a job fails |
+| `PROCESSING_JOB_BACKOFF_SECONDS` | 30 | base for exponential backoff |
+
+Jobs are claimed with `FOR UPDATE SKIP LOCKED`, so multiple API/worker
+processes can share the queue safely. Stale `running` jobs (crashed process)
+are returned to the queue at startup, and documents without an active job are
+backfilled. `GET /api/v1/jobs?organization_id=...` exposes queue counts and
+history; raw error details are only returned to owners/admins.
+
+`processing_jobs` keeps a partial unique index on `(document_id)` for
+`queued`/`running` rows, which prevents duplicate extraction of one document.
+
+## Document intelligence and review
+
+Once extraction succeeds, the pipeline stores `document_type`, `language`,
+`classification_confidence` and `structured_data` (JSONB). The default
+analyzer is deterministic (keyword classification over the header + regex
+extraction of number, dates, amounts, currency, VAT, vendor and customer), so
+it works without an AI provider. When `AI_API_KEY` is set, an OpenAI-compatible
+JSON pass can refine the result; any provider error falls back to the
+deterministic output. Pre-existing processed documents are backfilled at
+startup.
+
+Human review is independent from extraction status:
+
+- `POST /api/v1/documents/{id}/validate` sets `validation_status`
+  (`unvalidated` / `validated` / `rejected`).
+- `PATCH /api/v1/documents/{id}/structured-data` merges corrected fields and
+  can change `document_type`.
+- Both require owner/admin/operator/reviewer; viewers receive `403`.
+- Every change is audited.
+
+## Database migrations
+
+Additive migrations only. Current chain after `f45e7a982c96`:
+
+```
+30240ddd4838  add rate limit counters
+514a42f5aeda  add processing jobs
+2d4ef15c81b8  add document intelligence fields
+```
+
+Run `alembic upgrade head` after pulling; `alembic check` must report no new
+upgrade operations. Back up the database before upgrading a production
+instance.
 
 ## Workspace switching
 

@@ -32,11 +32,29 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const backendParams = new URLSearchParams({
+    organization_id: organizationId,
+  });
+
+  for (const key of [
+    "limit",
+    "offset",
+    "q",
+    "status",
+    "document_type",
+    "validation_status",
+    "sort",
+  ]) {
+    const value = request.nextUrl.searchParams.get(key);
+
+    if (value !== null && value !== "") {
+      backendParams.set(key, value);
+    }
+  }
+
   const result = await forwardBackendCall(
     request,
-    `/api/v1/documents?organization_id=${encodeURIComponent(
-      organizationId,
-    )}`,
+    `/api/v1/documents?${backendParams.toString()}`,
   );
 
   const response = NextResponse.json(

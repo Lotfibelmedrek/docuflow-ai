@@ -72,6 +72,10 @@ from app.services.rate_limit import (
     check_login_rate_limit,
     record_login_attempt,
 )
+from app.services.throttling import (
+    RateLimitExceeded,
+    enforce_rate_limit,
+)
 from app.services.session_service import (
     InvalidRefreshToken,
     RefreshTokenInProgress,
@@ -107,6 +111,18 @@ def email_not_verified() -> HTTPException:
             "message": (
                 "Verify your email address before signing in."
             ),
+        },
+    )
+
+
+def too_many_requests(exc: RateLimitExceeded) -> HTTPException:
+    """Build a generic 429 response that never reveals account existence."""
+
+    return HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Too many requests. Please try again later.",
+        headers={
+            "Retry-After": str(exc.retry_after_seconds),
         },
     )
 
@@ -194,6 +210,35 @@ def request_user_agent(request: Request) -> str | None:
     return value[:512]
 
 
+async def enforce_email_request_limits(
+    db: AsyncSession,
+    request: Request,
+    *,
+    scope: str,
+    email: str,
+) -> None:
+    """Throttle endpoints that send an email, per address and per IP."""
+
+    window_seconds = 15 * 60
+    ip_address = client_ip(request)
+
+    await enforce_rate_limit(
+        db,
+        bucket=f"auth.{scope}.email",
+        key=email,
+        limit=settings.email_request_rate_limit_per_15_minutes,
+        window_seconds=window_seconds,
+    )
+
+    await enforce_rate_limit(
+        db,
+        bucket=f"auth.{scope}.ip",
+        key=ip_address,
+        limit=settings.email_request_ip_rate_limit_per_15_minutes,
+        window_seconds=window_seconds,
+    )
+
+
 @router.post(
     "/register",
     response_model=RegisterResponse,
@@ -201,9 +246,27 @@ def request_user_agent(request: Request) -> str | None:
 )
 async def register(
     data: RegisterRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """Register a user and send an email verification link."""
+
+    try:
+        await enforce_rate_limit(
+            db,
+            bucket="auth.register.ip",
+            key=client_ip(request),
+            limit=settings.register_rate_limit_per_hour,
+            window_seconds=60 * 60,
+        )
+
+    except RateLimitExceeded as exc:
+        await db.commit()
+        raise too_many_requests(exc) from exc
+
+    # Persist the counter immediately: the rest of the handler may not
+    # write anything (e.g. unknown email), and should not lose the count.
+    await db.commit()
 
     email = str(data.email).strip().lower()
 
@@ -461,6 +524,21 @@ async def google_login(
     """Authenticate through a verified Google ID token."""
 
     try:
+        await enforce_rate_limit(
+            db,
+            bucket="auth.google.ip",
+            key=client_ip(request),
+            limit=settings.google_login_rate_limit_per_15_minutes,
+            window_seconds=15 * 60,
+        )
+
+    except RateLimitExceeded as exc:
+        await db.commit()
+        raise too_many_requests(exc) from exc
+
+    await db.commit()
+
+    try:
         claims = await run_in_threadpool(
             verify_google_credential,
             data.credential,
@@ -711,11 +789,26 @@ async def verify_email(
 )
 async def resend_verification(
     data: ResendVerificationRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """Send a new verification link when the account needs one."""
 
     email = str(data.email).strip().lower()
+
+    try:
+        await enforce_email_request_limits(
+            db,
+            request,
+            scope="resend",
+            email=email,
+        )
+
+    except RateLimitExceeded as exc:
+        await db.commit()
+        raise too_many_requests(exc) from exc
+
+    await db.commit()
 
     user = await db.scalar(
         select(User).where(func.lower(User.email) == email)
@@ -767,11 +860,26 @@ async def resend_verification(
 )
 async def forgot_password(
     data: ForgotPasswordRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """Send a password reset link without revealing account existence."""
 
     email = str(data.email).strip().lower()
+
+    try:
+        await enforce_email_request_limits(
+            db,
+            request,
+            scope="forgot",
+            email=email,
+        )
+
+    except RateLimitExceeded as exc:
+        await db.commit()
+        raise too_many_requests(exc) from exc
+
+    await db.commit()
 
     user = await db.scalar(
         select(User).where(func.lower(User.email) == email)

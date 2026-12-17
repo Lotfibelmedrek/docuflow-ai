@@ -4,7 +4,6 @@ import {
   type ChangeEvent,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -20,7 +19,9 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShieldCheck,
   Trash2,
+  XCircle,
 } from "lucide-react";
 
 import {
@@ -30,8 +31,11 @@ import {
   listDocuments,
   reprocessDocument,
   uploadDocument,
+  validateDocument,
   type ApiDocument,
   type DocumentRecordStatus,
+  type DocumentType,
+  type DocumentValidationStatus,
 } from "@/lib/documents";
 
 type DocumentsPanelProps = {
@@ -39,6 +43,7 @@ type DocumentsPanelProps = {
   organizationName: string;
   canUpload?: boolean;
   canDelete?: boolean;
+  canReview?: boolean;
   compact?: boolean;
   onViewAll?: () => void;
 };
@@ -55,6 +60,21 @@ const ACCEPTED_TYPES = [
   "image/png",
   "image/jpeg",
 ];
+
+const PAGE_SIZE = 25;
+
+type StatusFilter = "all" | DocumentRecordStatus;
+type TypeFilter = "all" | DocumentType;
+type ValidationFilter = "all" | DocumentValidationStatus;
+
+const DOCUMENT_TYPE_LABELS: Record<DocumentType, string> = {
+  invoice: "Invoice",
+  purchase_order: "Purchase order",
+  quote: "Quote",
+  receipt: "Receipt",
+  contract: "Contract",
+  other: "Other",
+};
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
@@ -89,14 +109,14 @@ function statusPresentation(status: DocumentRecordStatus) {
   switch (status) {
     case "processed":
       return {
-        label: "Approved",
+        label: "Processed",
         className: "status-approved",
         Icon: CheckCircle2,
       };
 
     case "failed":
       return {
-        label: "Review needed",
+        label: "Failed",
         className: "status-review-needed",
         Icon: AlertCircle,
       };
@@ -117,13 +137,22 @@ export default function DocumentsPanel({
   organizationName,
   canUpload = false,
   canDelete = false,
+  canReview = false,
   compact = false,
   onViewAll,
 }: DocumentsPanelProps) {
   const [documents, setDocuments] = useState<ApiDocument[]>([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
+  const [validationFilter, setValidationFilter] =
+    useState<ValidationFilter>("all");
+  const [sort, setSort] = useState("created_at:desc");
+  const [offset, setOffset] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -131,6 +160,16 @@ export default function DocumentsPanel({
     null,
   );
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // Debounce the search box so typing does not fire a request per key.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchTerm(query.trim());
+      setOffset(0);
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [query]);
 
   const loadDocuments = useCallback(
     async (silent = false) => {
@@ -143,10 +182,26 @@ export default function DocumentsPanel({
         setError("");
       }
 
-      const result = await listDocuments(organizationId);
+      const result = await listDocuments(organizationId, {
+        limit: compact ? 5 : PAGE_SIZE,
+        offset: compact ? 0 : offset,
+        q: compact ? undefined : searchTerm || undefined,
+        status:
+          compact || statusFilter === "all"
+            ? undefined
+            : statusFilter,
+        documentType:
+          compact || typeFilter === "all" ? undefined : typeFilter,
+        validationStatus:
+          compact || validationFilter === "all"
+            ? undefined
+            : validationFilter,
+        sort,
+      });
 
       if (result.status === 200 && result.data) {
         setDocuments(result.data.documents ?? []);
+        setTotal(result.data.total ?? 0);
       } else if (!silent) {
         setError("Unable to load documents for this workspace.");
       }
@@ -155,7 +210,16 @@ export default function DocumentsPanel({
         setLoading(false);
       }
     },
-    [organizationId],
+    [
+      organizationId,
+      compact,
+      offset,
+      searchTerm,
+      statusFilter,
+      typeFilter,
+      validationFilter,
+      sort,
+    ],
   );
 
   useEffect(() => {
@@ -183,22 +247,11 @@ export default function DocumentsPanel({
     return () => clearInterval(timer);
   }, [hasPendingDocuments, loadDocuments]);
 
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-
-    if (!needle) {
-      return documents;
-    }
-
-    return documents.filter((document) =>
-      [document.filename, document.content_type, document.status]
-        .join(" ")
-        .toLowerCase()
-        .includes(needle),
-    );
-  }, [documents, query]);
-
-  const visible = compact ? filtered.slice(0, 5) : filtered;
+  const filtersActive =
+    searchTerm.length > 0 ||
+    statusFilter !== "all" ||
+    typeFilter !== "all" ||
+    validationFilter !== "all";
 
   async function handleFileChange(
     event: ChangeEvent<HTMLInputElement>,
@@ -301,6 +354,28 @@ export default function DocumentsPanel({
     }
   }
 
+  async function handleValidation(
+    document: ApiDocument,
+    status: DocumentValidationStatus,
+  ) {
+    setBusyId(document.id);
+    setUploadError("");
+
+    const result = await validateDocument(
+      organizationId,
+      document.id,
+      status,
+    );
+
+    setBusyId(null);
+
+    if (result.status >= 200 && result.status < 300) {
+      await loadDocuments();
+    } else {
+      setUploadError("Unable to update the review status.");
+    }
+  }
+
   return (
     <div className="panel documents-panel">
       <div className="panel-header">
@@ -363,6 +438,80 @@ export default function DocumentsPanel({
               onChange={(event) => setQuery(event.target.value)}
             />
           </div>
+
+          <div className="table-filters">
+            <label className="filter-control">
+              <span>Status</span>
+              <select
+                value={statusFilter}
+                onChange={(event) => {
+                  setStatusFilter(
+                    event.target.value as StatusFilter,
+                  );
+                  setOffset(0);
+                }}
+              >
+                <option value="all">All</option>
+                <option value="processed">Processed</option>
+                <option value="processing">Processing</option>
+                <option value="uploaded">Queued</option>
+                <option value="failed">Failed</option>
+              </select>
+            </label>
+
+            <label className="filter-control">
+              <span>Type</span>
+              <select
+                value={typeFilter}
+                onChange={(event) => {
+                  setTypeFilter(event.target.value as TypeFilter);
+                  setOffset(0);
+                }}
+              >
+                <option value="all">All</option>
+                <option value="invoice">Invoice</option>
+                <option value="purchase_order">Purchase order</option>
+                <option value="quote">Quote</option>
+                <option value="receipt">Receipt</option>
+                <option value="contract">Contract</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+
+            <label className="filter-control">
+              <span>Review</span>
+              <select
+                value={validationFilter}
+                onChange={(event) => {
+                  setValidationFilter(
+                    event.target.value as ValidationFilter,
+                  );
+                  setOffset(0);
+                }}
+              >
+                <option value="all">All</option>
+                <option value="unvalidated">Unvalidated</option>
+                <option value="validated">Validated</option>
+                <option value="rejected">Rejected</option>
+              </select>
+            </label>
+
+            <label className="filter-control">
+              <span>Sort</span>
+              <select
+                value={sort}
+                onChange={(event) => {
+                  setSort(event.target.value);
+                  setOffset(0);
+                }}
+              >
+                <option value="created_at:desc">Newest first</option>
+                <option value="created_at:asc">Oldest first</option>
+                <option value="filename:asc">Name A–Z</option>
+                <option value="file_size:desc">Largest first</option>
+              </select>
+            </label>
+          </div>
         </div>
       ) : null}
 
@@ -397,19 +546,19 @@ export default function DocumentsPanel({
                   {error}
                 </td>
               </tr>
-            ) : visible.length === 0 ? (
+            ) : documents.length === 0 ? (
               <tr>
                 <td
                   colSpan={5}
                   className="empty-state"
                 >
-                  {documents.length === 0
+                  {total === 0 && !filtersActive
                     ? "No documents yet. Upload your first file."
-                    : "No documents match your search."}
+                    : "No documents match your filters."}
                 </td>
               </tr>
             ) : (
-              visible.map((document) => {
+              documents.map((document) => {
                 const presentation = statusPresentation(
                   document.status,
                 );
@@ -428,6 +577,16 @@ export default function DocumentsPanel({
                           <span>
                             {document.content_type}
                           </span>
+                          {document.document_type ? (
+                            <span>
+                              {DOCUMENT_TYPE_LABELS[
+                                document.document_type
+                              ]}
+                              {document.language
+                                ? ` · ${document.language.toUpperCase()}`
+                                : ""}
+                            </span>
+                          ) : null}
                           {document.page_count ? (
                             <span>
                               {document.page_count} page
@@ -455,6 +614,20 @@ export default function DocumentsPanel({
                         <StatusIcon size={14} />
                         {presentation.label}
                       </span>
+
+                      {document.validation_status === "validated" ? (
+                        <span className="status status-approved">
+                          <ShieldCheck size={14} />
+                          Validated
+                        </span>
+                      ) : null}
+
+                      {document.validation_status === "rejected" ? (
+                        <span className="status status-review-needed">
+                          <XCircle size={14} />
+                          Rejected
+                        </span>
+                      ) : null}
                     </td>
 
                     <td className="amount-cell">
@@ -503,6 +676,46 @@ export default function DocumentsPanel({
                           </button>
                         ) : null}
 
+                        {canReview &&
+                        document.status === "processed" &&
+                        document.validation_status !== "validated" ? (
+                          <button
+                            type="button"
+                            className="row-menu"
+                            aria-label={`Validate ${document.filename}`}
+                            title="Mark as validated"
+                            disabled={busyId === document.id}
+                            onClick={() =>
+                              void handleValidation(
+                                document,
+                                "validated",
+                              )
+                            }
+                          >
+                            <ShieldCheck size={17} />
+                          </button>
+                        ) : null}
+
+                        {canReview &&
+                        document.status === "processed" &&
+                        document.validation_status !== "rejected" ? (
+                          <button
+                            type="button"
+                            className="row-menu"
+                            aria-label={`Reject ${document.filename}`}
+                            title="Mark as rejected"
+                            disabled={busyId === document.id}
+                            onClick={() =>
+                              void handleValidation(
+                                document,
+                                "rejected",
+                              )
+                            }
+                          >
+                            <XCircle size={17} />
+                          </button>
+                        ) : null}
+
                         {canDelete ? (
                           <button
                             type="button"
@@ -528,8 +741,37 @@ export default function DocumentsPanel({
       </div>
 
       <div className="table-footer">
-        Showing {visible.length} of {documents.length} document
-        {documents.length === 1 ? "" : "s"}
+        <span>
+          {total === 0
+            ? "No documents"
+            : `Showing ${offset + 1}–${Math.min(
+                offset + documents.length,
+                total,
+              )} of ${total}`}
+        </span>
+
+        {!compact && total > PAGE_SIZE ? (
+          <div className="pagination-controls">
+            <button
+              type="button"
+              className="text-button"
+              disabled={offset === 0}
+              onClick={() =>
+                setOffset(Math.max(0, offset - PAGE_SIZE))
+              }
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              className="text-button"
+              disabled={offset + PAGE_SIZE >= total}
+              onClick={() => setOffset(offset + PAGE_SIZE)}
+            >
+              Next
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {textViewer ? (
