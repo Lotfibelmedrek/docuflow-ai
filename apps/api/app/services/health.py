@@ -9,11 +9,13 @@ import asyncio
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
+from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
+from app.core.observability import request_logger
 from app.services.storage_service import ensure_bucket_exists
 from app.workers.processing_worker import worker_health
 
@@ -80,8 +82,29 @@ async def check_storage() -> dict:
         return {"status": "ok"}
     except asyncio.TimeoutError:
         return {"status": "error", "detail": "Storage probe timed out"}
-    except Exception:
-        return {"status": "error", "detail": "Storage unavailable"}
+    except Exception as exc:
+        # Expose only a sanitized error code (never credentials, bucket, or
+        # endpoint) so readiness probes and logs can distinguish a bad key
+        # from a bad bucket/endpoint/network configuration.
+        if isinstance(exc, ClientError):
+            raw_code = str(exc.response.get("Error", {}).get("Code") or "")
+            code = raw_code if raw_code.isalnum() and len(raw_code) <= 64 else "ClientError"
+        elif isinstance(exc, BotoCoreError):
+            code = type(exc).__name__
+        elif isinstance(exc, ValueError):
+            code = "InvalidConfiguration"
+        else:
+            code = type(exc).__name__
+
+        request_logger.warning(
+            "storage readiness check failed",
+            extra={"event": "storage_check_failed", "error_type": code},
+        )
+        return {
+            "status": "error",
+            "detail": "Storage unavailable",
+            "error_code": code,
+        }
 
 
 async def check_database(db: AsyncSession) -> tuple[dict, dict]:
