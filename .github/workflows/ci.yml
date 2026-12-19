@@ -26,20 +26,6 @@ jobs:
           --health-timeout 5s
           --health-retries 10
 
-      minio:
-        image: pgsty/silo:RELEASE.2026-09-16T00-00-00Z
-        env:
-          MINIO_ROOT_USER: ci_access_key
-          MINIO_ROOT_PASSWORD: ci_secret_key
-        ports:
-          - 9000:9000
-        options: >-
-          --health-cmd "mc ready local"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
-          --health-start-period 10s
-
     env:
       POSTGRES_USER: docuflow
       POSTGRES_PASSWORD: ci_password
@@ -96,8 +82,29 @@ jobs:
       - name: Run tests
         run: python -m unittest discover -s tests -v
 
+      - name: Start MinIO
+        run: |
+          docker run -d --name ci-minio \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER=ci_access_key \
+            -e MINIO_ROOT_PASSWORD=ci_secret_key \
+            pgsty/silo:RELEASE.2026-09-16T00-00-00Z \
+            server /data --console-address ":9001"
+          for attempt in $(seq 1 30); do
+            if docker exec ci-minio silo healthcheck live --quiet; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs ci-minio
+          exit 1
+
       - name: Run integration tests
         run: python -m pytest -q tests_integration
+
+      - name: Stop MinIO
+        if: always()
+        run: docker rm -f ci-minio || true
 
   frontend:
     name: Frontend (Next.js)
