@@ -2,7 +2,9 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   /* config options here */
-  output: "standalone",
+  // Docker/compose.prod.yaml uses standalone; Vercel builds the native Next.js
+  // output and does not need the standalone server bundle.
+  output: process.env.VERCEL ? undefined : "standalone",
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

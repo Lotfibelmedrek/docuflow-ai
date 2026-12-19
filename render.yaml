@@ -1,0 +1,68 @@
+# Render Blueprint for the portfolio deployment (API only).
+#
+# The Next.js frontend is deployed separately on Vercel; PostgreSQL and S3
+# storage are external free services (Neon/Supabase + Backblaze B2 or similar).
+# See docs/DEPLOY_PORTFOLIO.md for the full walkthrough and free-tier limits.
+#
+# This stack is a public demo, not a 24/7 production deployment: Render's free
+# web service sleeps after 15 minutes of inactivity and has 512 MB RAM.
+
+services:
+  - type: web
+    name: docuflow-api
+    runtime: docker
+    plan: free
+    region: frankfurt
+    rootDir: apps/api
+    healthCheckPath: /health/live
+    autoDeployTrigger: commit
+    envVars:
+      # --- PostgreSQL (Neon/Supabase owner creates the app role separately) ---
+      - key: POSTGRES_HOST
+        sync: false
+      - key: POSTGRES_PORT
+        value: "5432"
+      - key: POSTGRES_DB
+        value: neondb
+      - key: POSTGRES_USER
+        value: docuflow_app
+      - key: POSTGRES_PASSWORD
+        sync: false
+      - key: POSTGRES_SSL_MODE
+        value: require
+
+      # --- Auth / Google ---
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: DOCUFLOW_PROXY_SECRET
+        generateValue: true
+      # Demo without SMTP: Render Free blocks outbound SMTP ports 25/465/587.
+      # Set back to "true" once a working SMTP provider is configured.
+      - key: REQUIRE_EMAIL_VERIFICATION
+        value: "false"
+
+      # --- External S3-compatible storage (Backblaze B2, Supabase Storage, ...) ---
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_ACCESS_KEY
+        sync: false
+      - key: S3_SECRET_KEY
+        sync: false
+      - key: S3_BUCKET_NAME
+        sync: false
+      - key: S3_REGION
+        sync: false
+
+      # --- Durable in-process worker / proxy trust ---
+      - key: PROCESSING_WORKER_ENABLED
+        value: "true"
+      - key: PROCESSING_WORKER_CONCURRENCY
+        value: "1"
+      - key: TRUST_FORWARDED_HEADERS
+        value: "true"

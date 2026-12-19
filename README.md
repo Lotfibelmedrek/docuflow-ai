@@ -53,6 +53,8 @@ compose.yaml    Local PostgreSQL (pgvector), MinIO and Mailpit stack
 
 - `docs/OPERATIONS.md` - environments, secrets, review workflow, migrations,
   observability, backups/restore drill, production deployment, load test/SLOs
+- `docs/DEPLOY_PORTFOLIO.md` - free portfolio deployment (Vercel + Render +
+  Neon + Backblaze B2), limitations and walkthrough
 - `ARCHITECTURE.md` - components, data model, operations topology, security boundaries
 - `docs/security/SECURITY_REVIEW.md` - Phase 8 security review and residual risks
 - `DOCUFLOW_ENGINEERING_ROADMAP.md` - delivery plan and verification log
