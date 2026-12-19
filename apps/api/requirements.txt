@@ -3,7 +3,8 @@
 
 fastapi==0.165.0
 uvicorn[standard]==0.55.0
-SQLAlchemy==2.1.9
+SQLAlchemy[asyncio]==2.1.9
+greenlet==3.5.6
 asyncpg==0.32.0
 alembic==1.20.1
 pydantic==2.14.4
@@ -14,6 +15,7 @@ pwdlib[argon2]==0.4.2
 python-multipart==0.0.34
 boto3==1.44.15
 google-auth==2.63.1
+requests==2.34.2
 python-dotenv==1.2.4
 PyMuPDF==2.2
 Pillow==13.0.0

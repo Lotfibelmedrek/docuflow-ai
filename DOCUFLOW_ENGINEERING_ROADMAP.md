@@ -855,17 +855,22 @@ actual output.
 
 ## 15. CI/CD and deployment readiness checklist
 
-- [ ] CI: backend lint/type/unit/integration; frontend lint/type/unit/E2E;
-      migration up/down/up; dependency/secret/container scans.
-- [ ] Production images for api/web/worker (multi-stage, non-root, healthcheck).
-- [ ] Compose production overlay or orchestrator manifests; reverse proxy + TLS.
-- [ ] Secrets from environment/secret manager; no `.env` in images.
-- [ ] DB TLS and least-privilege application role.
-- [ ] Object storage SSE + lifecycle/retention policy.
-- [ ] Backups + restore drill documented and executed.
-- [ ] Monitoring, alerting, log retention; readiness/liveness probes.
-- [ ] Runbook: deploy, rollback, migrate, rotate, incident.
-- [ ] Load test and SLOs.
+- [~] CI: backend lint/unit/integration, migration up/down/up, dependency/
+      secret/container scans and prod compose validation done; mypy/pyright
+      and frontend unit/E2E suites still pending.
+- [x] Production images for api/web (multi-stage, non-root, healthcheck);
+      worker runs inside the API image.
+- [x] Compose production overlay and Caddy reverse proxy + TLS configuration
+      (config validated; ACME deployment requires public DNS/ports).
+- [x] Secrets from environment/secret manager; no `.env` in images.
+- [x] DB TLS support (verified `require`/`verify-full`) and least-privilege
+      application role script (verified locally).
+- [ ] Object storage SSE + lifecycle/retention policy (deferred to deployment).
+- [x] Backups + restore drill documented and executed.
+- [~] Readiness/liveness probes, metrics endpoint and error webhook done;
+      alerting rules and log retention are external wiring.
+- [x] Runbook: deploy, rollback, migrate, rotate, incident quick reference.
+- [x] Load test script executed and SLO targets documented.
 
 ---
 
@@ -911,7 +916,7 @@ Phase 4  [x] 4.1 [x] 4.2 [x] 4.3 [x] 4.4 [x] 4.5 [x] 4.6 [x] 4.7 [x] 4.8
 Phase 5  [x] queue [x] review UI [x] edit [x] approve/reject [x] history
 Phase 6  [x] chunk [x] embed [x] vector index [x] hybrid retrieval [x] citations [x] injection tests [x] eval
 Phase 7  [x] invoices [x] suppliers [x] overdue [x] confidence [x] workload [x] export
-Phase 8  [ ] logs [ ] metrics [ ] readiness [ ] backups [ ] prod images [ ] CI/CD [ ] security review [ ] load test
+Phase 8  [x] logs [x] metrics [x] readiness [x] backups [x] prod images [x] CI/CD [x] security review [x] load test
 ```
 
 ### 2026-12-15 — Phases 1–4 (first increment)
@@ -1145,6 +1150,67 @@ overview/export calls, and web `tsc`, ESLint and `next build`.
   multi-currency/overdue/confidence/review/extraction aggregation, tenant
   isolation, viewer restrictions, filter validation, CSV escaping and audit
   metadata; the cross-tenant matrix includes both analytics endpoints.
+
+### 2026-12-19 - Phase 8: production readiness (observability, backups, prod stack, CI, security review, load test)
+
+Verified with 177 unit tests, 41 integration tests (including new operations
+tests), ruff, compileall, ephemeral migration `upgrade head -> downgrade base
+-> upgrade head` + `alembic check`, secret scan, `pip-audit` (0), `npm audit`
+(0), Trivy image scans (0 HIGH/CRITICAL on both images), Docker smoke runs,
+`docker compose -f compose.prod.yaml config --quiet`, `caddy validate`,
+runtime DB role provisioning test, TLS PostgreSQL checks, backup + restore
+drill, and the load test. Pending external items: real SMTP/OpenRouter
+credentials, remote Git, and TLS/ACME deployment on public DNS.
+
+- **Observability:** `app/core/metrics.py` (thread-safe in-process request
+  counters, latency buckets, per-route stats); `/health/live` (dependency-free
+  liveness), `/health/ready` (PostgreSQL + queue counts, storage probe, worker
+  health, optional Redis; `503` JSON `not_ready` on failures instead of `500`),
+  `/health/metrics` (hidden `404` when `METRICS_TOKEN` is unset, `401` without
+  matching `X-Metrics-Token`, returns metrics + worker state); worker health
+  state in `processing_worker.py`; Sentry-style error webhook
+  (`ERROR_REPORT_WEBHOOK_URL`) on unhandled 5xx; JSON request logs/request IDs
+  retained. `tests/test_operations.py` and
+  `tests_integration/test_operations.py` cover all of this.
+- **Backups:** `scripts/backup.py` (`backup`, `restore-drill`,
+  `restore-objects`) dumps PostgreSQL, mirrors MinIO objects, writes
+  checksummed manifests and applies retention. Executed live against the local
+  stack; `restore-drill` PASSED (11 tables, revision `8f3a1c7d9b2e`, 105 rows,
+  3 objects verified, throw-away DB dropped). `/backups/` added to
+  `.gitignore`.
+- **Production images and stack:** multi-stage non-root
+  `apps/api/Dockerfile` (uid 999) and `apps/web/Dockerfile` (uid 1001,
+  `output: "standalone"`), runtime stages remove pip/npm and apply OS security
+  updates; `.dockerignore` excludes env/tests/backups. `compose.prod.yaml` with
+  separate `migrate` (owner) and `api` (`docuflow_app`) roles, no published
+  ports except Caddy 80/443, `cap_drop: ALL`, `no-new-privileges`,
+  healthchecks; `infrastructure/docker/Caddyfile` validated with Caddy
+  2.10-alpine. `scripts/provision_db_roles.sql` tested locally (reads
+  succeeded, `CREATE TABLE` denied). Optional PostgreSQL TLS
+  (`POSTGRES_SSL_MODE`, `POSTGRES_SSL_CA_FILE`) verified with `require` and
+  `verify-full` against a TLS PostgreSQL 17 container; optional `S3_CA_BUNDLE`
+  passed to boto3 `verify`. Blank optional env values are normalized to unset.
+  Fixed runtime requirements (`SQLAlchemy[asyncio]`, `greenlet`, `requests`).
+- **CI:** migration job now runs `upgrade head -> check -> downgrade base ->
+  upgrade head -> check`; new `images` job builds API/web images and scans
+  them with Trivy (`HIGH,CRITICAL`, `ignore-unfixed`); new
+  `production-config` job validates `compose.prod.yaml`; existing secret scan,
+  pip-audit, npm audit, ruff, unit/integration, tsc, lint and build retained.
+- **Security review:** `docs/security/SECURITY_REVIEW.md` records verified
+  controls (auth, sessions, multi-tenant checks, upload safety, secrets,
+  headers/CSP, TLS, DB privileges, containers, scans) and residual risks
+  (no RLS defense-in-depth, no malware scanning D-6, storage SSE/lifecycle
+  not configured, alerting/log retention external, no MFA, no frontend
+  unit/E2E suites).
+- **Load test and SLOs:** `scripts/load_test.py` (health/stats/ask/upload with
+  post-processing cleanup). Local single-instance run (concurrency 8):
+  health 200 req 280.7 req/s p95 34.7 ms; stats 200 req 80.2 req/s p95
+  134.9 ms; ask 20 req 58.1 req/s p95 164.3 ms; upload 5 req 38.0 req/s p95
+  130.9 ms; 0 errors; 5/5 uploaded documents cleaned up. SLO targets documented
+  in `docs/OPERATIONS.md`.
+- **Docs:** README, ARCHITECTURE, `docs/OPERATIONS.md` (probes, observability,
+  backups/drill, production deployment/runbook, load test/SLOs) and
+  `.env.example` (Phase 8 + production/TLS variables) updated.
 
 ---
 

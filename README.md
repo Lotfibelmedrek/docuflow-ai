@@ -51,10 +51,30 @@ compose.yaml    Local PostgreSQL (pgvector), MinIO and Mailpit stack
 
 ## Documentation
 
-- `docs/OPERATIONS.md` - environments, secrets, review workflow, migrations
-- `ARCHITECTURE.md` - components, data model, security boundaries
+- `docs/OPERATIONS.md` - environments, secrets, review workflow, migrations,
+  observability, backups/restore drill, production deployment, load test/SLOs
+- `ARCHITECTURE.md` - components, data model, operations topology, security boundaries
+- `docs/security/SECURITY_REVIEW.md` - Phase 8 security review and residual risks
 - `DOCUFLOW_ENGINEERING_ROADMAP.md` - delivery plan and verification log
 - `.env.example` - configuration reference (never commit real `.env`)
+
+## Production and operations commands
+
+```powershell
+# Backup + verify (see docs/OPERATIONS.md for prerequisites and restore)
+apps\api\.venv\Scripts\python.exe scripts\backup.py backup --keep 14
+apps\api\.venv\Scripts\python.exe scripts\backup.py restore-drill --backup backups\docuflow-backup-<timestamp>
+
+# Smoke load test (health, stats, ask, upload with cleanup)
+apps\api\.venv\Scripts\python.exe scripts\load_test.py --session-file session.json --organization-id <org-id> --scenarios health,stats,ask,upload --upload-file fixture.pdf
+
+# Production-like stack (validated config; requires production secrets)
+docker compose --env-file .env.production -f compose.prod.yaml config --quiet
+docker compose --env-file .env.production -f compose.prod.yaml up -d --build
+```
+
+Probes: `/health/live` (liveness), `/health/ready` (dependencies + worker),
+`/health/metrics` (requires `X-Metrics-Token: $METRICS_TOKEN`).
 
 ## Security rules
 

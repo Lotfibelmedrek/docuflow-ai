@@ -1,11 +1,14 @@
 
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[4]
+_CONFIG_PARENTS = Path(__file__).resolve().parents
+PROJECT_ROOT = (
+    _CONFIG_PARENTS[4] if len(_CONFIG_PARENTS) > 4 else _CONFIG_PARENTS[-1]
+)
 
 
 class Settings(BaseSettings):
@@ -15,6 +18,10 @@ class Settings(BaseSettings):
     postgres_db: str
     postgres_host: str = "127.0.0.1"
     postgres_port: int = 5433
+    # Optional TLS for PostgreSQL connections: disable, require, verify-ca or
+    # verify-full. verify-ca/verify-full use postgres_ssl_ca_file when set.
+    postgres_ssl_mode: str = "disable"
+    postgres_ssl_ca_file: str | None = None
 
     # Google Identity
     google_client_id: str
@@ -45,6 +52,11 @@ class Settings(BaseSettings):
     login_max_attempts: int = 5
     login_ip_max_attempts: int = 25
     login_lockout_minutes: int = 15
+
+    metrics_token: SecretStr | None = None
+    error_report_webhook_url: str | None = None
+    readiness_timeout_seconds: float = 3.0
+    redis_url: str | None = None
 
     # Abuse protection for endpoints that send email or call the LLM.
     # Counters are stored in PostgreSQL (table rate_limit_counters).
@@ -88,6 +100,8 @@ class Settings(BaseSettings):
     s3_secret_key: SecretStr
     s3_bucket_name: str = "docuflow-documents"
     s3_region: str = "us-east-1"
+    # Optional CA bundle path for HTTPS MinIO/S3 endpoints with a private CA.
+    s3_ca_bundle: str | None = None
 
     # AI Assistant. Without an API key the assistant falls back to
     # extractive search over already-extracted document text.
@@ -117,6 +131,29 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @field_validator(
+        "smtp_host",
+        "smtp_username",
+        "smtp_password",
+        "ai_api_key",
+        "embedding_api_key",
+        "embedding_base_url",
+        "docuflow_proxy_secret",
+        "metrics_token",
+        "error_report_webhook_url",
+        "redis_url",
+        "postgres_ssl_ca_file",
+        "s3_ca_bundle",
+        mode="before",
+    )
+    @classmethod
+    def _blank_optional_to_none(cls, value: object) -> object:
+        """Treat empty environment values (common in compose) as unset."""
+
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
 
 settings = Settings()

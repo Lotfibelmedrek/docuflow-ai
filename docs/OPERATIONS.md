@@ -16,6 +16,11 @@
 | `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` | Optional LLM answer generation (OpenAI-compatible; defaults to OpenRouter) |
 | `EMBEDDING_PROVIDER`, `EMBEDDING_API_KEY`, `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_DIM`, `EMBEDDING_TIMEOUT_SECONDS` | Embedding provider for RAG (`hashed` local default, or `openai` compatible; falls back to `hashed` on failure) |
 | `RAG_CHUNK_CHARS`, `RAG_CHUNK_OVERLAP_CHARS`, `RAG_MAX_CHUNKS_PER_DOCUMENT`, `RAG_MAX_SOURCES`, `RAG_VECTOR_MIN_SIMILARITY`, `RAG_MIN_SCORE` | Chunking and hybrid retrieval tuning |
+| `POSTGRES_SSL_MODE`, `POSTGRES_SSL_CA_FILE` | Optional PostgreSQL TLS (`disable`, `require`, `verify-ca`, `verify-full`) and CA certificate path |
+| `S3_CA_BUNDLE` | Optional CA bundle path for HTTPS MinIO/S3 endpoints with a private CA |
+| `METRICS_TOKEN` | Enables `GET /health/metrics`; requests must send it as `X-Metrics-Token` |
+| `ERROR_REPORT_WEBHOOK_URL` | Optional Sentry-style JSON webhook for unhandled 5xx exceptions |
+| `READINESS_TIMEOUT_SECONDS`, `REDIS_URL` | Readiness probe timeout; optional Redis health check (empty disables it) |
 
 `apps/web` needs `DOCUFLOW_API_URL` (backend base URL) and, in production, the
 same `DOCUFLOW_PROXY_SECRET` so both proxies agree.
@@ -153,8 +158,8 @@ exceptions return a generic `500` body without internal details.
 
 ## Tests
 
-- Unit/API tests: `python -m unittest discover -s tests` (137 tests).
-- Integration tests: `python -m pytest -q tests_integration`. The conftest
+- Unit/API tests: `python -m unittest discover -s tests` (177 tests).
+- Integration tests: `python -m pytest -q tests_integration` (41 tests). The conftest
   creates a temporary `docuflow_it_*` PostgreSQL database, applies Alembic
   migrations, runs async `httpx` requests through the ASGI app, and drops the
   database at session end. The suite covers the cross-tenant matrix, role
@@ -357,3 +362,182 @@ The active workspace is a client-side selection persisted by the dashboard;
 every API call still sends an explicit `organization_id` and the backend
 re-checks membership and role server-side. There is therefore no server-side
 "current organization" state to drift between sessions.
+
+## Operations, observability and production readiness (Phase 8)
+
+### Probes and observability
+
+| Endpoint | Purpose | Behaviour |
+| --- | --- | --- |
+| `GET /health` | legacy process check | always `200 {"status":"ok"}` |
+| `GET /health/live` | liveness | pure process check with no dependency calls; reports `worker_enabled` |
+| `GET /health/ready` | readiness | `200` when PostgreSQL, object storage, worker and optional Redis pass; `503` with `{"status":"not_ready", ...}` otherwise (dependency failures are reported as `not_ready`, never `500`) |
+| `GET /health/metrics` | operational metrics | `404` when `METRICS_TOKEN` is empty; `401` without the matching `X-Metrics-Token` header; otherwise JSON metrics registry plus worker state |
+| `GET /health/database`, `/health/google` | diagnostics | unchanged |
+
+Readiness aggregates: `SELECT 1` plus queue depth by status (`queued`,
+`running`, `succeeded`, `failed` in `queue`) from `processing_jobs`; a storage
+probe that ensures the bucket exists in a threadpool; worker health
+(`enabled`, `concurrency`, `active_tasks`, timestamps, `processed_jobs`,
+`poll_failures`) where an enabled worker must report `active_tasks > 0`; and an
+optional TCP probe for `REDIS_URL` (`disabled` when empty, `error` when
+unreachable). `READINESS_TIMEOUT_SECONDS` bounds the storage probe. The compose
+production API healthcheck calls `/health/ready`; the web healthcheck calls
+`/api/health`.
+
+Logs and errors: every API response carries `X-Request-ID` (a caller value is
+echoed only when it matches `[A-Za-z0-9._:-]{1,128}`, otherwise generated) and
+every request writes one JSON line to stdout with timestamp, level, logger,
+message, request id, method, path, route, status and duration. Error responses
+keep `detail` and add `error_code` and `request_id`. Unhandled exceptions log
+the stack, return a generic `500`, and, when `ERROR_REPORT_WEBHOOK_URL` is set,
+POST a Sentry-style JSON report (`event`, `timestamp`, `service`, `request_id`,
+`method`, `path`, `status`, `duration_ms`, `error_type`, `error_message`,
+stack) with a 2 second timeout. Request bodies, query strings, cookies and
+secrets are not included in the webhook payload. The in-process metrics
+registry tracks total requests, 4xx/5xx counts, latency sum/max, latency
+buckets (5 ms to 10 s) and per-route counters; it resets on restart and is per
+process, so multi-instance deployments should scrape each instance and use log
+aggregation for fleet-wide views.
+
+### Backups and restore drill
+
+`scripts/backup.py` loads `.env` (or `--env-file`), runs
+`pg_dump`/`pg_restore`/`psql` in the compose PostgreSQL container by default
+(`--pg-container docuflow-postgres`; pass `--pg-container ""` to use local
+binaries) and mirrors the document bucket with boto3:
+
+```powershell
+# Dump PostgreSQL (custom format), mirror the bucket, write manifest + SHA-256; keep last 14 sets
+apps\api\.venv\Scripts\python.exe scripts/backup.py backup --output backups --keep 14
+# Verify checksums, restore into a throw-away DB, compare table counts/revision, drop it
+apps\api\.venv\Scripts\python.exe scripts/backup.py restore-drill --backup backups\docuflow-backup-<timestamp>
+# Re-upload mirrored objects to the configured bucket (or --target-bucket staging)
+apps\api\.venv\Scripts\python.exe scripts/backup.py restore-objects --backup backups\docuflow-backup-<timestamp>
+```
+
+Each backup directory holds the dump, mirrored objects keyed by storage key,
+and `manifest.json` (timestamp, database/Alembic revision, table row counts,
+object sizes and checksums, dump checksum). `/backups/` is gitignored; store
+production copies off-host and encrypted. Schedule `backup` at least daily and
+`restore-drill` weekly with cron/Task Scheduler/a scheduler of your choice; the
+repository does not install a scheduler.
+
+Executed 2026-12-19 against the local stack: `backup` dumped `docuflow` and
+mirrored 3 objects, and `restore-drill` PASSED (throw-away DB restored, 11
+tables compared, Alembic revision `8f3a1c7d9b2e`, 105 rows, 3 objects
+verified, temporary database dropped).
+
+### Production stack (`compose.prod.yaml`)
+
+`compose.prod.yaml` defines `db` (pgvector/pgvector:0.8.7-pg17), `minio`
+(pgsty/silo), a one-shot `migrate` service running `alembic upgrade head` with
+the owner role, `api` (runtime DB role, non-root uid 999), `web` (Next.js
+standalone, non-root uid 1001) and `proxy` (Caddy TLS termination). Only Caddy
+publishes ports 80/443; the other services only expose ports inside the bridge
+network. `api`, `web` and `migrate` set `no-new-privileges` and drop all
+capabilities. `.dockerignore` files exclude `.env*`, tests, caches and backups
+from image builds. Required secrets are referenced as `${VAR:?...}` so the
+stack fails fast when a value is missing.
+
+Deployment steps:
+
+1. Create an untracked env file (or inject from a secret manager) with
+   `POSTGRES_OWNER_PASSWORD`, `POSTGRES_APP_PASSWORD`, `JWT_SECRET_KEY`,
+   `GOOGLE_CLIENT_ID`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`,
+   `DOCUFLOW_PROXY_SECRET`, `PUBLIC_BASE_URL`, `DOCUFLOW_DOMAIN`,
+   `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`; set a long random
+   `METRICS_TOKEN` to enable `/health/metrics`. See `.env.example` for the
+   optional TLS/provider variables. Validate the merged file with
+   `docker compose --env-file .env.production -f compose.prod.yaml config --quiet`.
+2. After migrations, provision the least-privilege runtime role (re-run after
+   rotating its password):
+   ```powershell
+   Get-Content scripts\provision_db_roles.sql | docker compose --env-file .env.production -f compose.prod.yaml exec -T db psql -U docuflow -d docuflow -v ON_ERROR_STOP=1 -v app_user=docuflow_app -v app_password='<strong-password>' -v db_name=docuflow
+   ```
+   The script creates/updates the role with `LOGIN` and no
+   `SUPERUSER`/`CREATEDB`/`CREATEROLE`/`REPLICATION`/`BYPASSRLS`, grants
+   connect/usage and DML on tables and sequences, revokes `CREATE` on schema
+   `public`, and sets default privileges for future owner-created tables.
+   Verified locally with a throw-away role: row reads succeeded and
+   `CREATE TABLE` was denied by schema permissions.
+3. Start or update the stack:
+   `docker compose --env-file .env.production -f compose.prod.yaml up -d --build`.
+   Caddy obtains and renews ACME TLS certificates for `DOCUFLOW_DOMAIN`; this
+   requires public DNS and reachable ports 80/443. `Caddyfile` was validated
+   with `caddy validate` (`caddy:2.10-alpine`) and `compose.prod.yaml` with
+   `docker compose config --quiet`.
+4. Database and storage TLS: set `POSTGRES_SSL_MODE` to `require`/`verify-ca`/
+   `verify-full` and mount a CA file (`POSTGRES_SSL_CA_FILE`) when verifying;
+   `build_postgres_connect_args` passes these to asyncpg. Verified locally
+   against a TLS-enabled PostgreSQL 17 container: both `require` and
+   `verify-full` reported an SSL session (`pg_stat_ssl.ssl = true`). For HTTPS
+   MinIO/S3 set `S3_ENDPOINT_URL=https://...` and `S3_CA_BUNDLE` (passed as
+   boto3 `verify`).
+5. Healthchecks: `api` calls `/health/ready`, `web` calls `/api/health`;
+   readiness returns `503` if the DB, storage, worker or configured Redis is
+   unavailable.
+6. Runbook quick reference:
+   - **Deploy/migrate:** back up first, pull/build, `up -d`, watch
+     `migrate` exit 0, then check `/health/ready` and logs.
+   - **Rollback:** application rollback = redeploy the previous image tags and
+     restart `api`/`web`; migrations are additive, so prefer a forward fix. For
+     a failed migration, restore the verified backup (`pg_restore`) or run
+     `alembic downgrade <previous_revision>` as the owner role during a
+     maintenance window.
+   - **Secret rotation:** update the env file/secret manager, run
+     `provision_db_roles.sql` for a new DB password, rotate MinIO credentials
+     through the dedicated bucket user, restart affected services. Rotating
+     `JWT_SECRET_KEY` invalidates all access tokens while refresh sessions
+     survive (revoke sessions if a compromise is suspected).
+   - **Incident:** inspect `/health/ready` check details, `docker compose logs
+     -f api web proxy`, `/health/metrics`, and error-webhook reports; if
+     dependencies fail, readiness drains requests (503). Restore data from the
+     latest verified backup if storage is lost.
+
+### Load test and SLOs
+
+`scripts/load_test.py` is a dependency-free smoke load generator for `health`,
+`stats`, `ask` and `upload`. It authenticates with `--token` or
+`--session-file` (JSON with an `access` token), uploads a PDF/JPEG/PNG with
+`--upload-file`, waits up to `--cleanup-wait-seconds` (default 30) for uploaded
+documents to finish processing, deletes them unless `--keep-uploads` is set,
+writes optional JSON with `--output`, and exits non-zero when a scenario's
+error rate exceeds `--max-error-rate` (default 0.01).
+
+Run on 2026-12-19 against a local single-process uvicorn API, concurrency 8,
+200 health requests, 200 stats requests, 20 ask requests and 5 uploads:
+
+| Scenario | Requests | req/s | p50 (ms) | p95 (ms) | p99 (ms) | Errors |
+| --- | --- | --- | --- | --- | --- | --- |
+| health | 200 | 280.74 | 12.35 | 34.70 | 374.88 | 0 |
+| stats | 200 | 80.18 | 92.58 | 134.85 | 211.57 | 0 |
+| ask (extractive) | 20 | 58.10 | 121.92 | 164.27 | 181.39 | 0 |
+| upload acceptance | 5 | 37.96 | 129.25 | 130.91 | 130.91 | 0 |
+
+All 5 uploaded documents were cleaned up (5 deleted, 0 failed). The run was
+local and single-instance, so treat these numbers as a baseline rather than a
+capacity guarantee.
+
+Proposed SLO targets (to be re-measured on production hardware):
+- Availability: 99.5% monthly for authenticated API routes; readiness returns
+  503 only while a required dependency is actually unavailable.
+- Latency: `/health` p95 <= 100 ms; `stats`, extractive `ask` and upload
+  acceptance p95 <= 500 ms; LLM-backed `ask` is provider-dependent and tracked
+  separately (p95 <= 3 s target when `AI_API_KEY` is configured).
+- Errors: 5xx rate < 1% of requests; assistant `429` quota responses tracked
+  separately from server errors.
+- Worker/queue: queued jobs picked up within the poll interval (2 s default)
+  plus schedule jitter; extraction p95 < 30 s for typical text PDFs, bounded
+  by `PROCESSING_TIMEOUT_SECONDS` (120 s default); failed jobs < 2% excluding
+  intentionally invalid uploads.
+- Backups: daily backup, weekly restore drill passing checksum/revision/row
+  count checks; RPO <= 24 h, RTO target <= 1 h with documented steps.
+
+Scalability note: the processing worker and metrics registry run inside each
+API process. Multiple API replicas can share PostgreSQL/MinIO because jobs are
+claimed with `FOR UPDATE SKIP LOCKED`; scrape `/health/metrics` on every
+replica and keep `PROCESSING_WORKER_CONCURRENCY` sized to CPU.
+
+See `docs/security/SECURITY_REVIEW.md` for the Phase 8 security review and
+known residual risks.

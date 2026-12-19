@@ -12,6 +12,7 @@ def get_s3_client():
         aws_access_key_id=settings.s3_access_key,
         aws_secret_access_key=settings.s3_secret_key.get_secret_value(),
         region_name=settings.s3_region,
+        verify=settings.s3_ca_bundle or True,
         config=Config(
             signature_version="s3v4",
             s3={"addressing_style": "path"},

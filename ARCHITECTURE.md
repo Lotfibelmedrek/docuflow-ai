@@ -101,6 +101,37 @@
    the business analytics section in the existing Analytics tab with tables,
    KPI cards, export control and empty/error states.
 
+## Operations and production topology
+
+- **Probes:** `/health/live` is a pure process check; `/health/ready` aggregates
+  PostgreSQL (`SELECT 1` + queue counts by job status), object storage
+  (bucket probe), worker state (`active_tasks > 0` when enabled) and optional
+  Redis (`REDIS_URL`), returning `200` or `503` with check details. Legacy
+  `/health` and diagnostics `/health/database` / `/health/google` remain.
+- **Observability:** JSON request logs with `X-Request-ID`, error responses
+  with `error_code` + `request_id`, token-gated `/health/metrics`
+  (`X-Metrics-Token`) with in-process latency/error/route counters, optional
+  Sentry-style error webhook (`ERROR_REPORT_WEBHOOK_URL`) for unhandled 5xx
+  exceptions, and worker health fields on `worker_health()`.
+- **Backups:** `scripts/backup.py` dumps PostgreSQL, mirrors MinIO objects,
+  writes checksummed manifests, supports `restore-drill` (throw-away database
+  verification) and `restore-objects`. See `docs/OPERATIONS.md`.
+- **Production containers:** multi-stage Dockerfiles produce non-root images
+  (API uid 999, web uid 1001) with OS updates and no pip/npm in runtime stages.
+  `compose.prod.yaml` runs PostgreSQL, Silo/MinIO, one-shot `migrate` (owner
+  role), `api` (least-privilege `docuflow_app` role), `web` and Caddy TLS
+  ingress; only ports 80/443 are published, capabilities are dropped and
+  `no-new-privileges` is set. `scripts/provision_db_roles.sql` provisions the
+  runtime role; `POSTGRES_SSL_MODE`/`POSTGRES_SSL_CA_FILE` and `S3_CA_BUNDLE`
+  enable TLS to database and object storage.
+- **CI:** backend secret scan, `pip-audit`, ruff, migration
+  up/check/down/up, compile, unit + integration tests; frontend npm audit,
+  `tsc`, lint, build; container builds with Trivy HIGH/CRITICAL scans; and
+  `compose.prod.yaml` config validation.
+- **Known gaps:** see `docs/security/SECURITY_REVIEW.md` (RLS, malware
+  scanning, storage SSE/lifecycle, alerting/log retention, external backup
+  scheduling, frontend unit/E2E suites).
+
 ## Security boundaries
 
 - Tokens stay in `HttpOnly` cookies; the API never trusts client-supplied
@@ -110,5 +141,9 @@
 - Internal extraction/processing errors are masked for non-admin roles.
 - CORS is restricted to configured origins; security headers are applied to
   all API responses.
-- CI runs compile checks, migrations, unit tests, type check, lint, build,
-  dependency audit, ruff and a tracked-file secret scan.
+- Production images run non-root with dropped capabilities; only the TLS
+  reverse proxy publishes ports; `/health/metrics` and the error webhook are
+  opt-in and token/URL gated.
+- CI runs compile checks, migrations, unit and integration tests, type check,
+  lint, build, dependency audits, container vulnerability scans and a
+  tracked-file secret scan.

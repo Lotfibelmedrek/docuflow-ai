@@ -1,0 +1,223 @@
+# Production-like stack: multi-stage non-root images, TLS terminator, split
+# migration/runtime database roles and no published ports except Caddy 80/443.
+#
+# Usage (see docs/OPERATIONS.md "Production deployment"):
+#   docker compose --env-file .env.production -f compose.prod.yaml up -d --build
+#
+# Required secrets/variables are validated with `${VAR:?...}` so the stack
+# fails fast instead of silently falling back to development defaults.
+
+name: docuflow-prod
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_OWNER_USER:-docuflow}
+      POSTGRES_PASSWORD: ${POSTGRES_OWNER_PASSWORD:?set POSTGRES_OWNER_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-docuflow}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infrastructure/database/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${POSTGRES_OWNER_USER:-docuflow} -d ${POSTGRES_DB:-docuflow}
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks: [docuflow]
+
+  minio:
+    image: pgsty/silo:RELEASE.2026-09-16T00-00-00Z
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks: [docuflow]
+
+  migrate:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    image: docuflow-api:prod
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-docuflow}
+      POSTGRES_USER: ${POSTGRES_OWNER_USER:-docuflow}
+      POSTGRES_PASSWORD: ${POSTGRES_OWNER_PASSWORD:?set POSTGRES_OWNER_PASSWORD}
+      POSTGRES_SSL_MODE: ${POSTGRES_SSL_MODE:-disable}
+      POSTGRES_SSL_CA_FILE: ${POSTGRES_SSL_CA_FILE:-}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?set GOOGLE_CLIENT_ID}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY}
+    command: ["alembic", "upgrade", "head"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    networks: [docuflow]
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    image: docuflow-api:prod
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      # Runtime role must NOT be the owner/superuser; provision it with
+      # scripts/provision_db_roles.sql before first start.
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-docuflow}
+      POSTGRES_USER: ${POSTGRES_APP_USER:-docuflow_app}
+      POSTGRES_PASSWORD: ${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD}
+      POSTGRES_SSL_MODE: ${POSTGRES_SSL_MODE:-disable}
+      POSTGRES_SSL_CA_FILE: ${POSTGRES_SSL_CA_FILE:-}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?set GOOGLE_CLIENT_ID}
+      FRONTEND_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
+      CORS_ORIGINS: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
+      REQUIRE_EMAIL_VERIFICATION: ${REQUIRE_EMAIL_VERIFICATION:-true}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-30}
+      DOCUFLOW_PROXY_SECRET: ${DOCUFLOW_PROXY_SECRET:?set DOCUFLOW_PROXY_SECRET}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-http://minio:9000}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY}
+      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-docuflow-documents}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_CA_BUNDLE: ${S3_CA_BUNDLE:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-no-reply@docuflow.ai}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_BASE_URL: ${AI_BASE_URL:-https://api.openai.com/v1}
+      AI_MODEL: ${AI_MODEL:-gpt-4o-mini}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-hashed}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-30}
+      RAG_CHUNK_CHARS: ${RAG_CHUNK_CHARS:-900}
+      RAG_CHUNK_OVERLAP_CHARS: ${RAG_CHUNK_OVERLAP_CHARS:-120}
+      RAG_MAX_CHUNKS_PER_DOCUMENT: ${RAG_MAX_CHUNKS_PER_DOCUMENT:-200}
+      RAG_MAX_SOURCES: ${RAG_MAX_SOURCES:-6}
+      RAG_VECTOR_MIN_SIMILARITY: ${RAG_VECTOR_MIN_SIMILARITY:-0.28}
+      RAG_MIN_SCORE: ${RAG_MIN_SCORE:-0.1}
+      REGISTER_RATE_LIMIT_PER_HOUR: ${REGISTER_RATE_LIMIT_PER_HOUR:-10}
+      EMAIL_REQUEST_RATE_LIMIT_PER_15_MINUTES: ${EMAIL_REQUEST_RATE_LIMIT_PER_15_MINUTES:-3}
+      EMAIL_REQUEST_IP_RATE_LIMIT_PER_15_MINUTES: ${EMAIL_REQUEST_IP_RATE_LIMIT_PER_15_MINUTES:-15}
+      GOOGLE_LOGIN_RATE_LIMIT_PER_15_MINUTES: ${GOOGLE_LOGIN_RATE_LIMIT_PER_15_MINUTES:-30}
+      ASK_RATE_LIMIT_PER_HOUR: ${ASK_RATE_LIMIT_PER_HOUR:-60}
+      ASK_DAILY_QUOTA_PER_ORGANIZATION: ${ASK_DAILY_QUOTA_PER_ORGANIZATION:-500}
+      PROCESSING_JOB_MAX_ATTEMPTS: ${PROCESSING_JOB_MAX_ATTEMPTS:-3}
+      PROCESSING_JOB_BACKOFF_SECONDS: ${PROCESSING_JOB_BACKOFF_SECONDS:-30}
+      PROCESSING_WORKER_ENABLED: ${PROCESSING_WORKER_ENABLED:-true}
+      PROCESSING_WORKER_CONCURRENCY: ${PROCESSING_WORKER_CONCURRENCY:-1}
+      PROCESSING_WORKER_POLL_SECONDS: ${PROCESSING_WORKER_POLL_SECONDS:-2.0}
+      PROCESSING_TIMEOUT_SECONDS: ${PROCESSING_TIMEOUT_SECONDS:-120}
+      PDF_MAX_PAGES: ${PDF_MAX_PAGES:-100}
+      PDF_PAGE_MAX_PIXELS: ${PDF_PAGE_MAX_PIXELS:-25000000}
+      IMAGE_MAX_PIXELS: ${IMAGE_MAX_PIXELS:-20000000}
+      TRUST_FORWARDED_HEADERS: ${TRUST_FORWARDED_HEADERS:-true}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      ERROR_REPORT_WEBHOOK_URL: ${ERROR_REPORT_WEBHOOK_URL:-}
+      READINESS_TIMEOUT_SECONDS: ${READINESS_TIMEOUT_SECONDS:-3.0}
+      REDIS_URL: ${REDIS_URL:-}
+    expose:
+      - "8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5)"
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 30s
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    networks: [docuflow]
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+    image: docuflow-web:prod
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      DOCUFLOW_API_URL: http://api:8000
+      DOCUFLOW_PROXY_SECRET: ${DOCUFLOW_PROXY_SECRET:?set DOCUFLOW_PROXY_SECRET}
+    expose:
+      - "3000"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 20s
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    networks: [docuflow]
+
+  proxy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      DOCUFLOW_DOMAIN: ${DOCUFLOW_DOMAIN:?set DOCUFLOW_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infrastructure/docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [docuflow]
+
+volumes:
+  postgres_data:
+  minio_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  docuflow:
+    driver: bridge

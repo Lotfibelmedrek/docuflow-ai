@@ -67,8 +67,11 @@ jobs:
       - name: Lint (ruff)
         run: python -m ruff check app tests tests_integration
 
-      - name: Check migrations
+      - name: Check migrations (up, check, down, up)
         run: |
+          alembic upgrade head
+          alembic check
+          alembic downgrade base
           alembic upgrade head
           alembic check
 
@@ -114,3 +117,60 @@ jobs:
         run: npm run build
         env:
           DOCUFLOW_API_URL: http://127.0.0.1:8000
+
+  images:
+    name: Container images (build + vulnerability scan)
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build backend image
+        run: docker build -t docuflow-api:ci ./apps/api
+
+      - name: Build frontend image
+        run: docker build -t docuflow-web:ci ./apps/web
+
+      - name: Scan backend image (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: docuflow-api:ci
+          scanners: vuln
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+      - name: Scan frontend image (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: docuflow-web:ci
+          scanners: vuln
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+  production-config:
+    name: Production compose config
+    runs-on: ubuntu-latest
+
+    env:
+      POSTGRES_OWNER_PASSWORD: ci-owner-password
+      POSTGRES_APP_PASSWORD: ci-app-password
+      JWT_SECRET_KEY: ci-jwt-secret
+      GOOGLE_CLIENT_ID: ci.apps.googleusercontent.com
+      S3_ACCESS_KEY: ci-access-key
+      S3_SECRET_KEY: ci-secret-key
+      DOCUFLOW_PROXY_SECRET: ci-proxy-secret
+      PUBLIC_BASE_URL: https://ci.example.com
+      DOCUFLOW_DOMAIN: ci.example.com
+      MINIO_ROOT_USER: ci-minio
+      MINIO_ROOT_PASSWORD: ci-minio-password
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate compose.prod.yaml
+        run: docker compose -f compose.prod.yaml config --quiet

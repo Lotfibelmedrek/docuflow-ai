@@ -1,5 +1,6 @@
 
 import asyncio
+import secrets
 import time
 import uuid
 
@@ -24,13 +25,17 @@ from app.api.v1.organizations import router as organizations_router
 from app.api.v1.reviews import router as reviews_router
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal, engine
+from app.core.metrics import request_metrics
 from app.core.observability import (
+    METRICS_TOKEN_HEADER,
     REQUEST_ID_HEADER,
     configure_logging,
     normalize_request_id,
+    report_exception,
     request_id_context,
     request_logger,
 )
+from app.services.health import build_readiness, liveness_payload
 from app.services.document_intelligence import (
     backfill_document_intelligence,
 )
@@ -44,6 +49,7 @@ from app.services.throttling import purge_expired_counters
 from app.workers.processing_worker import (
     start_processing_workers,
     stop_processing_workers,
+    worker_health,
 )
 
 configure_logging()
@@ -180,6 +186,19 @@ async def validation_exception_handler(
     )
 
 
+def _metric_route(request: Request, status_code: int) -> str:
+    route = request.scope.get("route")
+    route_path = getattr(route, "path", None)
+
+    if route_path:
+        return route_path
+
+    if status_code in (404, 405):
+        return "unmatched"
+
+    return request.url.path
+
+
 @app.middleware("http")
 async def request_context(request: Request, call_next):
     """Attach a request id to responses and structured request logs."""
@@ -194,17 +213,24 @@ async def request_context(request: Request, call_next):
 
     try:
         response = await call_next(request)
-    except Exception:
+    except Exception as exc:
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
-        request_logger.exception(
-            "request failed",
-            extra={
-                "request_id": request_id,
-                "method": request.method,
-                "path": request.url.path,
-                "status": status.HTTP_500_INTERNAL_SERVER_ERROR,
-                "duration_ms": duration_ms,
-            },
+        await run_in_threadpool(
+            report_exception,
+            exc,
+            request_id=request_id,
+            method=request.method,
+            path=request.url.path,
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            duration_ms=duration_ms,
+        )
+        request_metrics.observe(
+            method=request.method,
+            route=_metric_route(
+                request, status.HTTP_500_INTERNAL_SERVER_ERROR
+            ),
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            duration_ms=duration_ms,
         )
         response = JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -222,9 +248,16 @@ async def request_context(request: Request, call_next):
                 "request_id": request_id,
                 "method": request.method,
                 "path": request.url.path,
+                "route": _metric_route(request, response.status_code),
                 "status": response.status_code,
                 "duration_ms": duration_ms,
             },
+        )
+        request_metrics.observe(
+            method=request.method,
+            route=_metric_route(request, response.status_code),
+            status_code=response.status_code,
+            duration_ms=duration_ms,
         )
 
     response.headers[REQUEST_ID_HEADER] = request_id
@@ -296,6 +329,67 @@ async def health_check():
         "status": "ok",
         "service": "docuflow-api",
         "version": "0.2.0",
+    }
+
+
+@app.get("/health/live")
+async def health_live():
+    """Liveness probe: process is running and able to answer."""
+
+    return liveness_payload()
+
+
+@app.get("/health/ready")
+async def health_ready():
+    """Readiness probe: dependencies required to serve traffic."""
+
+    async with AsyncSessionLocal() as db:
+        payload, ready = await build_readiness(db)
+
+    return JSONResponse(
+        status_code=(
+            status.HTTP_200_OK
+            if ready
+            else status.HTTP_503_SERVICE_UNAVAILABLE
+        ),
+        content=payload,
+    )
+
+
+@app.get("/health/metrics")
+async def health_metrics(request: Request):
+    """Low-cardinality request metrics, gated by METRICS_TOKEN."""
+
+    expected = settings.metrics_token
+
+    if expected is None or not expected.get_secret_value():
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content=error_payload(
+                request,
+                "Not Found",
+                status.HTTP_404_NOT_FOUND,
+            ),
+        )
+
+    provided = request.headers.get(METRICS_TOKEN_HEADER)
+
+    if not provided or not secrets.compare_digest(
+        provided, expected.get_secret_value()
+    ):
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content=error_payload(
+                request,
+                "Invalid metrics token",
+                status.HTTP_401_UNAUTHORIZED,
+            ),
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return {
+        "metrics": request_metrics.snapshot(),
+        "worker": worker_health(),
     }
 
 
