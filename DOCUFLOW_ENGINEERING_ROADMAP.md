@@ -909,7 +909,7 @@ Phase 2  [x] 2.1 [~] 2.2 [ ] 2.3 [ ] 2.4 [ ] 2.5 [ ] 2.6 [~] 2.7
 Phase 3  [x] 3.1 [~] 3.2 [x] 3.3 [x] 3.4 [~] 3.5 [x] 3.6
 Phase 4  [x] 4.1 [x] 4.2 [x] 4.3 [x] 4.4 [x] 4.5 [x] 4.6 [x] 4.7 [x] 4.8
 Phase 5  [x] queue [x] review UI [x] edit [x] approve/reject [x] history
-Phase 6  [ ] chunk [ ] embed [ ] vector index [ ] hybrid retrieval [ ] citations [ ] injection tests [ ] eval
+Phase 6  [x] chunk [x] embed [x] vector index [x] hybrid retrieval [x] citations [x] injection tests [x] eval
 Phase 7  [ ] invoices [ ] suppliers [ ] overdue [ ] confidence [ ] workload [ ] export
 Phase 8  [ ] logs [ ] metrics [ ] readiness [ ] backups [ ] prod images [ ] CI/CD [ ] security review [ ] load test
 ```
@@ -1063,6 +1063,52 @@ Verified with 137 backend tests, `compileall`, `alembic check` (head
   (26 integration tests). CI runs unittest + integration suites and ruff over
   `app tests tests_integration`.
 
+### 2026-12-19 - Phase 6: RAG assistant (hybrid retrieval, citations, injection defenses, eval)
+
+Verified with 156 unit tests, 32 integration tests (including the 10-case
+RAG evaluation set at 100% accuracy, 10/10 repeated runs stable), `compileall`,
+`alembic upgrade head` + `alembic check` at head `8f3a1c7d9b2e`, ruff,
+pip-audit, secret scan, live API backfill and ask, and web `tsc`, ESLint and
+`next build`.
+
+- **Chunking/indexing:** `services/rag_index.py` splits extracted pages into
+  overlapping chunks (`RAG_CHUNK_CHARS`, `RAG_CHUNK_OVERLAP_CHARS`, capped),
+  preserving page numbers, and `process_document` re-indexes idempotently on
+  every successful processing/reprocess. Startup backfill
+  (`backfill_document_chunks`) indexed the 3 legacy documents live
+  (12 chunks, provider `hashed`).
+- **Embeddings/provider abstraction:** `services/embeddings.py` with a
+  deterministic local `hashed` provider (default, no network/key) and an
+  OpenAI-compatible `remote` provider (`EMBEDDING_PROVIDER=openai`,
+  `EMBEDDING_API_KEY` or `AI_API_KEY`), dimensions validated, automatic
+  fallback to `hashed` on provider failure. Chunks store
+  `embedding_provider`/`embedding_model` so only compatible vectors are
+  compared (`pgvector==0.5.1`).
+- **pgvector schema:** migration `8f3a1c7d9b2e` enables `vector`, creates
+  `document_chunks` with computed `content_tsv`, GIN index and HNSW cosine
+  index; `alembic check` reports no drift.
+- **Hybrid retrieval:** `hybrid_search` filters on both
+  `DocumentChunk.organization_id` and `Document.organization_id` plus
+  `processed` status, fuses `ts_rank_cd` lexical rank with pgvector cosine
+  similarity, caps sources per document, and keeps the extractive legacy
+  fallback for workspaces without chunks.
+- **Citations & refusal:** sources expose `page`/`chunk_index`; extractive
+  answers cite `[filename, p. N]`; insufficient evidence returns the refusal
+  answer; LLM mode is used only when `AI_API_KEY` is configured and falls back
+  to extractive on failure (`mode`: `llm`/`extractive`/`refusal`).
+- **Prompt-injection defenses:** EN/FR override, system-prompt and role-markup
+  detection, sanitization of untrusted excerpts before sending to the LLM,
+  blocking of flagged sources with `warnings: ["prompt_injection_blocked"]`
+  and full refusal when all sources are blocked; adversarial EN/FR tests
+  including a mocked LLM proving blocked excerpts are never sent.
+- **Evaluation set in CI:** `apps/api/eval/rag_eval_cases.json` covers FR/EN
+  invoices, a contract, a CV, multi-page citations and out-of-domain refusals;
+  `tests_integration/test_rag_retrieval.py` asserts 100% accuracy and latency
+  < 5 s per question, plus cross-tenant isolation, chunk re-embedding and
+  backfill idempotency.
+- **UI/docs:** assistant panel displays source page citations and refusal
+  mode; `.env.example`, `README.md`, `ARCHITECTURE.md`, `docs/OPERATIONS.md`
+  document the new settings, migration and retrieval behavior.
 
 ---
 

@@ -37,6 +37,7 @@ from app.services.job_service import (
     enqueue_missing_jobs,
     requeue_stale_jobs,
 )
+from app.services.rag_index import backfill_document_chunks
 from app.services.storage_service import ensure_bucket_exists
 from app.services.throttling import purge_expired_counters
 from app.workers.processing_worker import (
@@ -80,6 +81,12 @@ async def lifespan(app: FastAPI):
         try:
             async with AsyncSessionLocal() as db:
                 await backfill_document_intelligence(db)
+        except Exception:
+            pass
+
+        try:
+            async with AsyncSessionLocal() as db:
+                await backfill_document_chunks(db)
         except Exception:
             pass
 

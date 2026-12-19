@@ -3,6 +3,7 @@ from app.models.auth_session import AuthSession
 from app.models.auth_token import AuthToken
 from app.models.audit_event import AuditEvent
 from app.models.document import Document
+from app.models.document_chunk import DocumentChunk
 from app.models.idempotency_key import IdempotencyKey
 from app.models.login_attempt import LoginAttempt
 from app.models.membership import Membership
@@ -18,6 +19,7 @@ __all__ = [
     "AuthToken",
     "AuditEvent",
     "Document",
+    "DocumentChunk",
     "IdempotencyKey",
     "LoginAttempt",
     "Membership",

@@ -18,3 +18,4 @@ python-dotenv==1.2.4
 PyMuPDF==2.2
 Pillow==13.0.0
 rapidocr-onnxruntime==1.2.3
+pgvector==0.5.1

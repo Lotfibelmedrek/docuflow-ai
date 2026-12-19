@@ -29,6 +29,7 @@ TABLES = (
     "oauth_accounts",
     "memberships",
     "login_attempts",
+    "document_chunks",
     "documents",
     "processing_jobs",
     "idempotency_keys",

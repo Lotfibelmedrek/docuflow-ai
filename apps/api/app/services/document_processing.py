@@ -18,6 +18,7 @@ from app.services.document_intelligence import (
     analyze_document_deterministic,
     locate_field_occurrences,
 )
+from app.services.rag_index import replace_document_chunks
 from app.services.storage_service import get_s3_client
 
 # Cap stored text so a pathological file cannot bloat the database.
@@ -400,6 +401,14 @@ async def process_document(document_id: uuid.UUID) -> None:
         document.validated_by = None
         document.validated_at = None
 
+        chunks_indexed = await replace_document_chunks(
+            db,
+            document,
+            result.pages,
+            text=result.text,
+            page_count=result.page_count,
+        )
+
         await record_audit_event(
             db,
             "document.processed",
@@ -413,6 +422,7 @@ async def process_document(document_id: uuid.UUID) -> None:
                 "document_type": analysis.document_type,
                 "language": analysis.language,
                 "analysis_source": analysis.source,
+                "chunks_indexed": chunks_indexed,
             },
         )
         await db.commit()

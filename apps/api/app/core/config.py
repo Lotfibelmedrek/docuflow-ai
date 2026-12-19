@@ -95,6 +95,23 @@ class Settings(BaseSettings):
     ai_base_url: str = "https://api.openai.com/v1"
     ai_model: str = "gpt-4o-mini"
 
+    # RAG embeddings and retrieval. The default "hashed" provider is a
+    # deterministic local feature-hashing fallback (no network/key). Set
+    # EMBEDDING_PROVIDER=openai and EMBEDDING_API_KEY for a hosted model;
+    # output dimensions must match EMBEDDING_DIM (vector column size).
+    embedding_provider: str = "hashed"
+    embedding_dim: int = 1024
+    embedding_model: str = "BAAI/bge-m3"
+    embedding_api_key: SecretStr | None = None
+    embedding_base_url: str | None = None
+    embedding_timeout_seconds: int = 30
+    rag_chunk_chars: int = 900
+    rag_chunk_overlap_chars: int = 120
+    rag_max_chunks_per_document: int = 200
+    rag_max_sources: int = 6
+    rag_vector_min_similarity: float = 0.28
+    rag_min_score: float = 0.1
+
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",

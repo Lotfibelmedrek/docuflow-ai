@@ -4,7 +4,9 @@ DocuFlow AI is a multi-tenant document intelligence workspace. Teams upload
 PDF, JPEG and PNG documents; the API extracts text (PyMuPDF, with OCR for
 scans), classifies them, extracts validated business fields, and lets reviewers
 approve, reject or correct them with a full history. An assistant answers
-questions grounded in the workspace's documents.
+questions grounded in the workspace's documents using hybrid retrieval
+(PostgreSQL full-text search + pgvector embeddings), page citations and
+prompt-injection defenses.
 
 ## Repository layout
 
@@ -37,7 +39,11 @@ compose.yaml    Local PostgreSQL (pgvector), MinIO and Mailpit stack
    npm run dev
    ```
 
-5. Run backend tests: `cd apps/api; .\.venv\Scripts\python.exe -m unittest discover -s tests`.
+5. Run backend tests:
+   `cd apps/api; .\.venv\Scripts\python.exe -m unittest discover -s tests`.
+   Integration tests use an ephemeral PostgreSQL database and require the
+   compose stack to be running:
+   `.\.venv\Scripts\python.exe -m pytest -q tests_integration`.
 6. Run frontend checks: `npx tsc --noEmit`, `npm run lint`, `npm run build`.
 
 ## Documentation

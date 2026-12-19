@@ -463,13 +463,16 @@ export type AskSource = {
   filename: string;
   excerpt: string;
   score: number;
+  page: number | null;
+  chunk_index?: number | null;
 };
 
 export type AskResponse = {
   answer: string;
-  mode: "llm" | "extractive";
+  mode: "llm" | "extractive" | "refusal";
   model: string | null;
   sources: AskSource[];
+  warnings?: string[];
 };
 
 export async function askDocuments(

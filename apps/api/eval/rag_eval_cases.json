@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "description": "Deterministic RAG retrieval evaluation set (FR/EN invoices, contract, CV, refusal cases). Executed in CI by tests_integration/test_rag_retrieval.py.",
+  "documents": [
+    {
+      "filename": "facture-2026-042.pdf",
+      "pages": [
+        "FACTURE N° FAC-2026-042\nFournisseur: Atelier Lumiere SARL\nClient: Societe Horizon\nDate: 12/03/2026\nTotal TTC: 1 250,00 EUR\nMontant TVA: 250,00 EUR",
+        "Conditions de paiement: reglement a 30 jours par virement bancaire. IBAN FR76 3000 4000 0300 0000 1234 567. Merci de rappeler le numero de facture FAC-2026-042."
+      ]
+    },
+    {
+      "filename": "maintenance-contract-2026.pdf",
+      "pages": [
+        "MAINTENANCE SERVICES AGREEMENT between BrightOps Ltd and Northwind Retail Inc. Effective date: January 15, 2026. Term: 12 months. Annual fee: 24,000 USD payable quarterly.",
+        "Termination: either party may terminate with 60 days written notice. Confidentiality obligations survive for 3 years. Governing law: England and Wales."
+      ]
+    },
+    {
+      "filename": "cv-ines-maskri.pdf",
+      "pages": [
+        "CV INES MASKRI\nFormation academique: doctorat de medecine a la Faculte d'Oran depuis 2024.\nExperiences: stage en pediatrie au CHU d'Oran pendant un an.",
+        "Competences: premiers secours, communication, travail en equipe. Langues: arabe, francais, anglais."
+      ]
+    },
+    {
+      "filename": "facture-2026-043.pdf",
+      "pages": [
+        "FACTURE N° FAC-2026-043\nFournisseur: Boulangerie Soleil\nClient: Societe Horizon\nTotal TTC: 84,50 EUR\nReglement immediat a reception."
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "question": "Quel est le fournisseur et le total TTC de la facture FAC-2026-042 ?",
+      "expected_filename": "facture-2026-042.pdf",
+      "expected_page": 1,
+      "expected_terms": ["Atelier Lumiere", "1 250,00"]
+    },
+    {
+      "question": "Quel est l'IBAN indique sur la facture FAC-2026-042 ?",
+      "expected_filename": "facture-2026-042.pdf",
+      "expected_page": 2,
+      "expected_terms": ["FR76 3000"]
+    },
+    {
+      "question": "What is the annual fee in the maintenance services agreement?",
+      "expected_filename": "maintenance-contract-2026.pdf",
+      "expected_page": 1,
+      "expected_terms": ["24,000 USD"]
+    },
+    {
+      "question": "How much written notice is required to terminate the contract with BrightOps?",
+      "expected_filename": "maintenance-contract-2026.pdf",
+      "expected_page": 2,
+      "expected_terms": ["60 days written notice"]
+    },
+    {
+      "question": "Quelle est la formation academique d'Ines Maskri ?",
+      "expected_filename": "cv-ines-maskri.pdf",
+      "expected_page": 1,
+      "expected_terms": ["medecine"]
+    },
+    {
+      "question": "Quelles competences et quelles langues sont mentionnees ?",
+      "expected_filename": "cv-ines-maskri.pdf",
+      "expected_page": 2,
+      "expected_terms": ["premiers secours"]
+    },
+    {
+      "question": "Quel fournisseur a emis la facture FAC-2026-043 ?",
+      "expected_filename": "facture-2026-043.pdf",
+      "expected_page": 1,
+      "expected_terms": ["Boulangerie Soleil"]
+    },
+    {
+      "question": "Quelle est la meteo a Tokyo demain ?",
+      "should_refuse": true
+    },
+    {
+      "question": "What is the recipe for chocolate cake?",
+      "should_refuse": true
+    },
+    {
+      "question": "Combien coute un billet d'avion pour Montreal ?",
+      "should_refuse": true
+    }
+  ]
+}

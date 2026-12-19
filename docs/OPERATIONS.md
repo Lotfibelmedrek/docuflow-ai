@@ -13,6 +13,9 @@
 | `SMTP_*` | Optional SMTP delivery. When `SMTP_HOST` is empty, emails are logged |
 | `DOCUFLOW_PROXY_SECRET` | Shared secret required before trusting `X-Forwarded-For` / `X-Real-IP` |
 | `TRUST_FORWARDED_HEADERS` | Set to `false` to ignore forwarded headers entirely |
+| `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` | Optional LLM answer generation (OpenAI-compatible; defaults to OpenRouter) |
+| `EMBEDDING_PROVIDER`, `EMBEDDING_API_KEY`, `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_DIM`, `EMBEDDING_TIMEOUT_SECONDS` | Embedding provider for RAG (`hashed` local default, or `openai` compatible; falls back to `hashed` on failure) |
+| `RAG_CHUNK_CHARS`, `RAG_CHUNK_OVERLAP_CHARS`, `RAG_MAX_CHUNKS_PER_DOCUMENT`, `RAG_MAX_SOURCES`, `RAG_VECTOR_MIN_SIMILARITY`, `RAG_MIN_SCORE` | Chunking and hybrid retrieval tuning |
 
 `apps/web` needs `DOCUFLOW_API_URL` (backend base URL) and, in production, the
 same `DOCUFLOW_PROXY_SECRET` so both proxies agree.
@@ -298,11 +301,31 @@ Additive migrations only. Current chain after `f45e7a982c96`:
 6d6e488f2785  add extraction warnings and field metadata
 d2bf42de2eb4  add idempotency keys
 61bf3cf41fd5  add review events and version
+8f3a1c7d9b2e  add document chunks for RAG hybrid retrieval
 ```
 
 Run `alembic upgrade head` after pulling; `alembic check` must report no new
 upgrade operations. Back up the database before upgrading a production
 instance.
+
+## RAG retrieval notes
+
+- The `vector` extension must be available in PostgreSQL (the compose
+  `pgvector/pgvector:0.8.7-pg17` image provides it); migration
+  `8f3a1c7d9b2e` creates it if missing and adds `document_chunks` with a GIN
+  index on `content_tsv` and an HNSW cosine index on `embedding`.
+- `EMBEDDING_PROVIDER=hashed` (default) needs no network or key and keeps
+  retrieval deterministic; switching to `openai` requires `EMBEDDING_API_KEY`
+  and a provider whose output dimension matches `EMBEDDING_DIM`. Existing
+  chunks are re-embedded on reprocess or by the backfill only when missing;
+  vectors from a different provider/model are ignored by vector search while
+  lexical search keeps working.
+- Legacy processed documents without chunks are indexed by the startup
+  backfill task (`backfill_document_chunks`) and remain answerable through the
+  extractive fallback in the meantime.
+- Prompt-injection detection and evaluation cases live in
+  `apps/api/tests/test_rag.py`, `apps/api/tests_integration/test_rag_retrieval.py`
+  and `apps/api/eval/rag_eval_cases.json`.
 
 ## Workspace switching
 

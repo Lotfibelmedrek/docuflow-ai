@@ -30,7 +30,9 @@
   `auth_tokens`, `oauth_accounts`, `login_attempts`.
 - Documents: `documents` (status, classification, validated `structured_data`,
   `extraction_warnings`, `field_metadata`, `review_version`, review fields),
-  `processing_jobs`, `idempotency_keys`, `review_events`, `audit_events`.
+  `document_chunks` (page-aware chunks, computed `content_tsv`, pgvector
+  embeddings with provider/model tags), `processing_jobs`, `idempotency_keys`,
+  `review_events`, `audit_events`.
 - Protection: `rate_limit_counters`.
 - Schema changes are additive Alembic migrations only.
 
@@ -46,6 +48,33 @@
    and inspect `review_events`. Optimistic locking via `expected_version`
    returns `409` on stale writes. Reprocessing resets the review decision and
    logs a `reset` event.
+
+## RAG assistant
+
+1. When a document finishes processing, its pages are split into overlapping
+   chunks (`rag_chunk_chars` / `rag_chunk_overlap_chars`, capped by
+   `rag_max_chunks_per_document`) and stored in `document_chunks` with page
+   numbers. Reprocessing re-indexes idempotently; a startup backfill indexes
+   legacy processed documents.
+2. Embeddings come from a provider abstraction (`EMBEDDING_PROVIDER`):
+   `hashed` (default, deterministic local feature hashing, no network or key)
+   or an OpenAI-compatible `/embeddings` endpoint. Provider failures fall back
+   to `hashed` and the batch is flagged degraded. Only vectors from the same
+   provider/model are compared.
+3. `POST /api/v1/documents/ask` runs hybrid retrieval: PostgreSQL `tsvector`
+   lexical rank plus pgvector cosine similarity over `document_chunks`,
+   always filtered by `organization_id` and `Document.status = processed`.
+   Scores are fused, capped per document, and legacy documents without chunks
+   fall back to extractive passage search.
+4. Sources carry document, excerpt, page and chunk index; extraction-based
+   answers cite `[filename, p. N]`. Without `AI_API_KEY` (or on provider
+   failure) the assistant returns extractive passages; the question is refused
+   when evidence is insufficient.
+5. Excerpts are treated as untrusted data: markup/control characters are
+   neutralized, detected prompt-injection passages are never sent to the LLM,
+   and if all sources are blocked the assistant returns a refusal with
+   `warnings: ["prompt_injection_blocked"]`. The evaluation set
+   (`apps/api/eval/rag_eval_cases.json`) runs in CI via integration tests.
 
 ## Security boundaries
 

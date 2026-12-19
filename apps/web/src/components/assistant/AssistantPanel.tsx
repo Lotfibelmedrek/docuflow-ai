@@ -153,7 +153,8 @@ export default function AssistantPanel({
                       >
                         <strong>
                           <FileText size={13} />{" "}
-                          {source.filename} ·{" "}
+                          {source.filename}
+                          {source.page ? ` — p. ${source.page}` : ""} ·{" "}
                           {Math.round(source.score * 100)}%
                         </strong>
                         <p>{source.excerpt}</p>
@@ -166,7 +167,9 @@ export default function AssistantPanel({
                   <small className="assistant-mode">
                     {message.mode === "llm"
                       ? `AI answer · ${message.model ?? "model"}`
-                      : "Extractive search over document text"}
+                      : message.mode === "refusal"
+                        ? "Answer refused"
+                        : "Extractive search over document text"}
                   </small>
                 ) : null}
               </div>
