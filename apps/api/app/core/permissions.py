@@ -53,6 +53,9 @@ VALIDATE_DOCUMENT_ROLES = frozenset(
     }
 )
 
+# Organization roles that may export analytics data as CSV.
+EXPORT_ANALYTICS_ROLES = VALIDATE_DOCUMENT_ROLES
+
 # Organization administration is reserved for owners and admins.
 MANAGE_ORGANIZATION_ROLES = frozenset(
     {

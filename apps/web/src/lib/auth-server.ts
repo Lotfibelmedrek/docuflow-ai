@@ -500,6 +500,121 @@ export async function forwardBackendRedirect(
     return { status: 503, location: null };
   }
 }
+export type BackendTextResult = {
+  status: number;
+  text: string | null;
+  payload: unknown;
+  contentType: string | null;
+  contentDisposition: string | null;
+  exportRows: string | null;
+  exportTruncated: string | null;
+  sessionPayload?: SessionPayload | null;
+};
+
+export async function forwardBackendText(
+  request: NextRequest,
+  endpoint: string,
+): Promise<BackendTextResult> {
+  const accessToken = request.cookies.get(SESSION_COOKIE)?.value;
+  const refreshToken = request.cookies.get(REFRESH_COOKIE)?.value;
+
+  const send = async (bearer: string | null): Promise<BackendTextResult> => {
+    const backendResponse = await fetch(getBackendUrl(endpoint), {
+      method: "GET",
+      headers: {
+        ...forwardedRequestHeaders(request),
+        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      },
+      cache: "no-store",
+    });
+    const contentType = backendResponse.headers.get("content-type");
+
+    if (
+      backendResponse.ok &&
+      contentType?.toLowerCase().startsWith("text/csv")
+    ) {
+      return {
+        status: backendResponse.status,
+        text: await backendResponse.text(),
+        payload: null,
+        contentType,
+        contentDisposition: backendResponse.headers.get(
+          "content-disposition",
+        ),
+        exportRows: backendResponse.headers.get("x-export-rows"),
+        exportTruncated: backendResponse.headers.get(
+          "x-export-truncated",
+        ),
+      };
+    }
+
+    return {
+      status: backendResponse.status,
+      text: null,
+      payload: await backendResponse.json().catch(() => null),
+      contentType,
+      contentDisposition: null,
+      exportRows: null,
+      exportTruncated: null,
+    };
+  };
+
+  try {
+    const outcome = await send(accessToken ?? null);
+
+    if (outcome.status !== 401) {
+      return outcome;
+    }
+
+    const refresh = await attemptRefresh(refreshToken);
+
+    if (refresh.kind === "refreshed") {
+      const retry = await send(refresh.payload.access_token);
+
+      return { ...retry, sessionPayload: refresh.payload };
+    }
+
+    if (refresh.kind === "in_progress") {
+      return {
+        status: 409,
+        text: null,
+        payload: {
+          detail:
+            "Refresh token rotation already in progress. Please retry.",
+        },
+        contentType: null,
+        contentDisposition: null,
+        exportRows: null,
+        exportTruncated: null,
+      };
+    }
+
+    if (refresh.kind === "unavailable") {
+      return {
+        status: 503,
+        text: null,
+        payload: { detail: "Authentication service is unavailable." },
+        contentType: null,
+        contentDisposition: null,
+        exportRows: null,
+        exportTruncated: null,
+      };
+    }
+
+    return outcome;
+  } catch {
+    return {
+      status: 503,
+      text: null,
+      payload: { detail: "Analytics service is unavailable." },
+      contentType: null,
+      contentDisposition: null,
+      exportRows: null,
+      exportTruncated: null,
+    };
+  }
+}
+
 const refreshInFlight = new Map<string, Promise<RefreshResult>>();
 
 async function performRefresh(

@@ -6,7 +6,10 @@ scans), classifies them, extracts validated business fields, and lets reviewers
 approve, reject or correct them with a full history. An assistant answers
 questions grounded in the workspace's documents using hybrid retrieval
 (PostgreSQL full-text search + pgvector embeddings), page citations and
-prompt-injection defenses.
+prompt-injection defenses. Business analytics aggregate extracted invoice
+totals by month and currency, supplier distribution, due-date exposure,
+confidence, review workload and extraction success by type, with CSV export
+for reviewer roles.
 
 ## Repository layout
 

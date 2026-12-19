@@ -76,6 +76,31 @@
    `warnings: ["prompt_injection_blocked"]`. The evaluation set
    (`apps/api/eval/rag_eval_cases.json`) runs in CI via integration tests.
 
+## Business analytics
+
+1. `GET /api/v1/analytics/overview?organization_id=...` returns SQL-computed
+   metrics over persisted, schema-validated document fields for any member:
+   invoice totals grouped by month/currency (amounts are never summed across
+   currencies), supplier distribution per vendor/currency, due-date buckets
+   (overdue / upcoming / without due date, rejected invoices excluded) with
+   the most overdue documents, classification and per-field confidence
+   averages by type, review workload (pending/validated/rejected, oldest
+   pending age, last 7 days actions, decisions by reviewer) and extraction
+   success by document type. Missing values stay `null` and an empty
+   workspace returns explicit empty structures with `has_data: false`.
+2. `GET /api/v1/analytics/export?organization_id=...&document_type=...`
+   exports extracted document rows as CSV (`text/csv` attachment, up to
+   10,000 rows with `X-Export-Rows`/`X-Export-Truncated`). It requires
+   owner/admin/operator/reviewer roles (viewers receive `403`), rejects
+   unknown type filters with `400`, neutralizes spreadsheet formula prefixes
+   in text cells, sets `Cache-Control: no-store` and records an
+   `analytics.exported` audit event (actor, org, filter, row count, IP).
+3. Next.js BFF routes `/api/analytics/overview` and `/api/analytics/export`
+   keep the CSP same-origin contract; `forwardBackendText` refreshes expired
+   sessions once and preserves CSV headers. `components/analytics` renders
+   the business analytics section in the existing Analytics tab with tables,
+   KPI cards, export control and empty/error states.
+
 ## Security boundaries
 
 - Tokens stay in `HttpOnly` cookies; the API never trusts client-supplied

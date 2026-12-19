@@ -35,6 +35,8 @@ def _document_endpoints(document_id):
         ("POST", "/api/v1/documents/ask", {"question": "Any totals?"}),
         ("GET", "/api/v1/reviews/queue", None),
         ("GET", "/api/v1/jobs", None),
+        ("GET", "/api/v1/analytics/overview", None),
+        ("GET", "/api/v1/analytics/export", None),
     ],
 )
 async def test_cross_tenant_listing_endpoints_are_forbidden(

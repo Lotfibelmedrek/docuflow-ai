@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 
 import ApiStatus from "@/components/ApiStatus";
+import AnalyticsPanel from "@/components/analytics/AnalyticsPanel";
 import AssistantPanel from "@/components/assistant/AssistantPanel";
 import DocumentsPanel from "@/components/documents/DocumentsPanel";
 import ProcessingPanel from "@/components/documents/ProcessingPanel";
@@ -1702,6 +1703,11 @@ export default function DashboardPage() {
               </div>
 
             </section>
+
+            <AnalyticsPanel
+              organizationId={activeWorkspace?.id ?? ""}
+              canExport={canReviewDocuments}
+            />
 
           </div>
 

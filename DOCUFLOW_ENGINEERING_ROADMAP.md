@@ -910,7 +910,7 @@ Phase 3  [x] 3.1 [~] 3.2 [x] 3.3 [x] 3.4 [~] 3.5 [x] 3.6
 Phase 4  [x] 4.1 [x] 4.2 [x] 4.3 [x] 4.4 [x] 4.5 [x] 4.6 [x] 4.7 [x] 4.8
 Phase 5  [x] queue [x] review UI [x] edit [x] approve/reject [x] history
 Phase 6  [x] chunk [x] embed [x] vector index [x] hybrid retrieval [x] citations [x] injection tests [x] eval
-Phase 7  [ ] invoices [ ] suppliers [ ] overdue [ ] confidence [ ] workload [ ] export
+Phase 7  [x] invoices [x] suppliers [x] overdue [x] confidence [x] workload [x] export
 Phase 8  [ ] logs [ ] metrics [ ] readiness [ ] backups [ ] prod images [ ] CI/CD [ ] security review [ ] load test
 ```
 
@@ -1110,6 +1110,42 @@ pip-audit, secret scan, live API backfill and ask, and web `tsc`, ESLint and
   mode; `.env.example`, `README.md`, `ARCHITECTURE.md`, `docs/OPERATIONS.md`
   document the new settings, migration and retrieval behavior.
 
+### 2026-12-19 - Phase 7: business analytics (SQL aggregates, CSV export, workspace panel)
+
+Verified with 161 unit tests, 38 integration tests (including analytics
+aggregates, tenant isolation and CSV formula-injection checks), ruff,
+compileall, `alembic check` (no schema change), secret scan, live API
+overview/export calls, and web `tsc`, ESLint and `next build`.
+
+- **SQL analytics service:** `services/analytics.py` computes invoice totals
+  by month and currency (never summed across currencies), supplier
+  distribution per vendor/currency, due-date buckets (overdue/upcoming/
+  without due date, rejected invoices excluded) with the top overdue
+  documents, classification and field confidence averages by type,
+  review workload (pending/validated/rejected, oldest pending age, last
+  7 days actions, decisions by reviewer) and extraction success by document
+  type. Missing values stay `null`; empty workspaces return explicit empty
+  structures (`has_data: false`).
+- **API routes and permissions:** `GET /api/v1/analytics/overview` requires
+  membership; `GET /api/v1/analytics/export` additionally requires
+  owner/admin/operator/reviewer (viewers get `403`), accepts an optional
+  `document_type` filter (`400` on unknown type), caps at 10,000 rows with
+  `X-Export-Truncated`, neutralizes spreadsheet formula prefixes in text
+  cells, returns `text/csv` as an attachment and records an
+  `analytics.exported` audit event in the same transaction.
+- **BFF and UI:** Next.js routes `/api/analytics/overview` and
+  `/api/analytics/export` forward with session refresh rotation (new
+  `forwardBackendText` helper for CSV bodies), `lib/analytics.ts` holds
+  typed helpers, and `AnalyticsPanel` renders KPI cards, currency-separated
+  tables, due-date exposure, confidence, review workload, extraction
+  success and empty/error states inside the existing Analytics tab without
+  rewriting the processing dashboard. Export is hidden for viewers.
+- **Tests:** `tests/test_analytics.py` covers CSV cell neutralization and
+  rendering; `tests_integration/test_analytics.py` covers empty workspace,
+  multi-currency/overdue/confidence/review/extraction aggregation, tenant
+  isolation, viewer restrictions, filter validation, CSV escaping and audit
+  metadata; the cross-tenant matrix includes both analytics endpoints.
+
 ---
 
 ## Appendix A — Endpoint inventory
@@ -1143,6 +1179,8 @@ pip-audit, secret scan, live API backfill and ask, and web `tsc`, ESLint and
 | GET | `/api/v1/documents/{id}/review-events` | yes | ✓ | any member |
 | GET | `/api/v1/reviews/queue` | yes | ✓ | any member |
 | GET | `/api/v1/jobs` | yes | ✓ | any member (errors masked) |
+| GET | `/api/v1/analytics/overview` | yes | ? | any member |
+| GET | `/api/v1/analytics/export` | yes | ? | owner/admin/operator/reviewer (CSV) |
 | DELETE | `/api/v1/documents/{id}` | yes | ✓ | owner/admin/operator |
 | GET | `/api/v1/organizations/mine` | yes | — | — |
 | GET | `/api/v1/organizations/{id}` | yes | ✓ | owner/admin |

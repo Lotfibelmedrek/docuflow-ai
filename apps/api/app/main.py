@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.api.v1.analytics import router as analytics_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.documents import router as documents_router
 from app.api.v1.jobs import router as jobs_router
@@ -272,6 +273,11 @@ app.include_router(
 # Organization management routes
 app.include_router(
     organizations_router,
+    prefix="/api/v1",
+)
+# Business analytics routes
+app.include_router(
+    analytics_router,
     prefix="/api/v1",
 )
 

@@ -327,6 +327,30 @@ instance.
   `apps/api/tests/test_rag.py`, `apps/api/tests_integration/test_rag_retrieval.py`
   and `apps/api/eval/rag_eval_cases.json`.
 
+## Business analytics notes
+
+- `GET /api/v1/analytics/overview?organization_id=...` is readable by every
+  workspace member; `GET /api/v1/analytics/export` (CSV) is limited to
+  owner/admin/operator/reviewer and records `analytics.exported` audit
+  events. Both routes re-verify membership on every call.
+- Aggregates are computed in PostgreSQL from `documents.structured_data` and
+  related columns over `processed` documents; rejected invoices are excluded
+  from invoice totals and due-date metrics. Amounts are grouped by currency
+  and never converted or summed across currencies. Null/absent fields are
+  reported as `null` (or omitted rows), never coerced to zero.
+- Due-date buckets use the UTC date at request time (`as_of` in the
+  response): `due_date <= as_of` is overdue, later dates are upcoming, and
+  missing/invalid due dates are counted separately.
+- CSV exports cap at 10,000 rows (`X-Export-Rows`, `X-Export-Truncated`),
+  prefix cells starting with `=`, `+`, `-`, `@`, tab or carriage return with
+  `'` to prevent spreadsheet formula injection, and are served as
+  `text/csv; charset=utf-8` attachments with `Cache-Control: no-store`.
+- Frontend calls go through the BFF routes `/api/analytics/overview` and
+  `/api/analytics/export`; the dashboard Analytics tab shows the business
+  analytics panel below the existing processing metrics. No migration is
+  required for this feature; tests live in `apps/api/tests/test_analytics.py`
+  and `apps/api/tests_integration/test_analytics.py`.
+
 ## Workspace switching
 
 The active workspace is a client-side selection persisted by the dashboard;
