@@ -7,6 +7,7 @@
 | `POSTGRES_*` | PostgreSQL connection used by the API and docker compose |
 | `JWT_SECRET_KEY` | Signs access tokens. Rotating it invalidates all access tokens |
 | `GOOGLE_CLIENT_ID` | Google Identity client used to verify ID tokens |
+| `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Same Google client ID exposed to the web app; inlined into the browser bundle at Docker build time |
 | `FRONTEND_URL` | Base URL used in verification / password-reset emails |
 | `CORS_ORIGINS` | Comma-separated browser origins allowed by the API |
 | `S3_*` | MinIO / S3 bucket used for document storage |
@@ -22,8 +23,9 @@
 | `ERROR_REPORT_WEBHOOK_URL` | Optional Sentry-style JSON webhook for unhandled 5xx exceptions |
 | `READINESS_TIMEOUT_SECONDS`, `REDIS_URL` | Readiness probe timeout; optional Redis health check (empty disables it) |
 
-`apps/web` needs `DOCUFLOW_API_URL` (backend base URL) and, in production, the
-same `DOCUFLOW_PROXY_SECRET` so both proxies agree.
+`apps/web` needs `DOCUFLOW_API_URL` (backend base URL), `NEXT_PUBLIC_GOOGLE_CLIENT_ID`
+(same value as `GOOGLE_CLIENT_ID`) and, in production, the same
+`DOCUFLOW_PROXY_SECRET` so both proxies agree.
 
 ## Secrets checklist before production
 
@@ -93,6 +95,17 @@ The app's Content Security Policy (`apps/web/src/proxy.ts`) already allows
 `https://accounts.google.com` and `https://*.gstatic.com` for `script-src` and
 `frame-src`. If the Google button does not appear at all, check the browser
 console for a CSP violation first.
+
+### Production builds
+
+`NEXT_PUBLIC_GOOGLE_CLIENT_ID` is inlined into the browser bundle when
+`next build` runs. The web Dockerfile accepts it as a build argument and
+`compose.prod.yaml` passes the required value to both the image build and the
+runtime container (for the server-side `/api/health/google` diagnostic). It
+must be identical to the API's `GOOGLE_CLIENT_ID`; changing the client ID
+requires rebuilding/redeploying the `web` image (`--build`). The authorized
+origin for the production domain still has to be added in Google Cloud
+Console as described above.
 
 ## Email delivery in development
 
@@ -402,14 +415,31 @@ aggregation for fleet-wide views.
 
 ### Backups and restore drill
 
-`scripts/backup.py` loads `.env` (or `--env-file`), runs
-`pg_dump`/`pg_restore`/`psql` in the compose PostgreSQL container by default
-(`--pg-container docuflow-postgres`; pass `--pg-container ""` to use local
-binaries) and mirrors the document bucket with boto3:
+`scripts/backup.py` loads `.env` (or `--env-file .env.production`), runs
+`pg_dump`/`pg_restore`/`psql` in the running compose PostgreSQL container by
+default and mirrors the document bucket (boto3 or MinIO container mode, see
+below). The container is resolved
+from `--pg-container` (pass `""` to use local binaries), then `PG_CONTAINER`,
+then the single running container labelled `com.docker.compose.service=db`
+(local `docuflow-postgres` or production `docuflow-prod-db-1`); if several are
+running, pass the container explicitly. Backup uses
+`POSTGRES_OWNER_USER`/`POSTGRES_OWNER_PASSWORD` when present (production) and
+falls back to `POSTGRES_USER`/`POSTGRES_PASSWORD` (local).
+
+Object mirroring uses boto3 when `S3_ENDPOINT_URL` is reachable from the host.
+When it is not reachable (production compose does not publish MinIO ports),
+the script auto-detects the single running compose `minio` container and runs
+`mc mirror` inside it through Docker; override with `--minio-container` /
+`MINIO_CONTAINER`, or pass `--minio-container ""` to force boto3. The internal
+endpoint defaults to `http://127.0.0.1:9000` (`MINIO_INTERNAL_ENDPOINT`).
+`restore-objects` supports both modes the same way. `S3_CA_BUNDLE` is passed
+to boto3 `verify` for HTTPS object storage with a private CA:
 
 ```powershell
 # Dump PostgreSQL (custom format), mirror the bucket, write manifest + SHA-256; keep last 14 sets
 apps\api\.venv\Scripts\python.exe scripts/backup.py backup --output backups --keep 14
+# Production env file (auto-detects docuflow-prod-db-1, or set --pg-container / PG_CONTAINER):
+apps\api\.venv\Scripts\python.exe scripts\backup.py --env-file .env.production backup --output backups --keep 14
 # Verify checksums, restore into a throw-away DB, compare table counts/revision, drop it
 apps\api\.venv\Scripts\python.exe scripts/backup.py restore-drill --backup backups\docuflow-backup-<timestamp>
 # Re-upload mirrored objects to the configured bucket (or --target-bucket staging)
@@ -425,8 +455,10 @@ repository does not install a scheduler.
 
 Executed 2026-12-19 against the local stack: `backup` dumped `docuflow` and
 mirrored 3 objects, and `restore-drill` PASSED (throw-away DB restored, 11
-tables compared, Alembic revision `8f3a1c7d9b2e`, 105 rows, 3 objects
-verified, temporary database dropped).
+tables compared, Alembic revision `8f3a1c7d9b2e`, 3 objects verified,
+temporary database dropped). The MinIO-container mirror/restore mode was also
+exercised locally with the endpoint unreachable and a throw-away bucket/user
+(idempotent provisioning, credential rotation, and both restore modes).
 
 ### Production stack (`compose.prod.yaml`)
 
@@ -444,15 +476,32 @@ Deployment steps:
 
 1. Create an untracked env file (or inject from a secret manager) with
    `POSTGRES_OWNER_PASSWORD`, `POSTGRES_APP_PASSWORD`, `JWT_SECRET_KEY`,
-   `GOOGLE_CLIENT_ID`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`,
+   `GOOGLE_CLIENT_ID`, `NEXT_PUBLIC_GOOGLE_CLIENT_ID` (same value as
+   `GOOGLE_CLIENT_ID`), `S3_ACCESS_KEY`, `S3_SECRET_KEY`,
    `DOCUFLOW_PROXY_SECRET`, `PUBLIC_BASE_URL`, `DOCUFLOW_DOMAIN`,
    `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`; set a long random
    `METRICS_TOKEN` to enable `/health/metrics`. See `.env.example` for the
    optional TLS/provider variables. Validate the merged file with
    `docker compose --env-file .env.production -f compose.prod.yaml config --quiet`.
-2. After migrations, provision the least-privilege runtime role (re-run after
-   rotating its password):
+2. Start infrastructure and run migrations:
+   `docker compose --env-file .env.production -f compose.prod.yaml up -d db minio`,
+   then provision the MinIO documents bucket and least-privilege API user:
    ```powershell
+   apps\api\.venv\Scripts\python.exe scripts\provision_minio.py --env-file .env.production
+   ```
+   (or `python3 scripts/provision_minio.py --env-file .env.production` on the
+   server). The script runs `mc` inside the running MinIO container using the
+   root credentials, creates the `S3_BUCKET_NAME` bucket if missing, creates a
+   policy limited to that bucket (list/get/put/delete/multipart only),
+   creates/updates the `S3_ACCESS_KEY` user with `S3_SECRET_KEY`, and attaches
+   the policy. It is idempotent: re-run it after rotating `S3_SECRET_KEY` or
+   changing the bucket. It refuses to use the root credentials as API
+   credentials. For an external S3 provider, provision the bucket and scoped
+   IAM user with the provider instead.
+   Then run one-off migrations and provision the least-privilege database
+   runtime role (re-run after rotating its password):
+   ```powershell
+   docker compose --env-file .env.production -f compose.prod.yaml up -d --build migrate
    Get-Content scripts\provision_db_roles.sql | docker compose --env-file .env.production -f compose.prod.yaml exec -T db psql -U docuflow -d docuflow -v ON_ERROR_STOP=1 -v app_user=docuflow_app -v app_password='<strong-password>' -v db_name=docuflow
    ```
    The script creates/updates the role with `LOGIN` and no
@@ -463,9 +512,11 @@ Deployment steps:
    `CREATE TABLE` was denied by schema permissions.
 3. Start or update the stack:
    `docker compose --env-file .env.production -f compose.prod.yaml up -d --build`.
-   Caddy obtains and renews ACME TLS certificates for `DOCUFLOW_DOMAIN`; this
-   requires public DNS and reachable ports 80/443. `Caddyfile` was validated
-   with `caddy validate` (`caddy:2.10-alpine`) and `compose.prod.yaml` with
+   The rebuild passes `NEXT_PUBLIC_GOOGLE_CLIENT_ID` into the web image so the
+   Google button works in production. Caddy obtains and renews ACME TLS
+   certificates for `DOCUFLOW_DOMAIN`; this requires public DNS and reachable
+   ports 80/443. `Caddyfile` was validated with `caddy validate`
+   (`caddy:2.10-alpine`) and `compose.prod.yaml` with
    `docker compose config --quiet`.
 4. Database and storage TLS: set `POSTGRES_SSL_MODE` to `require`/`verify-ca`/
    `verify-full` and mount a CA file (`POSTGRES_SSL_CA_FILE`) when verifying;
@@ -487,7 +538,8 @@ Deployment steps:
      maintenance window.
    - **Secret rotation:** update the env file/secret manager, run
      `provision_db_roles.sql` for a new DB password, rotate MinIO credentials
-     through the dedicated bucket user, restart affected services. Rotating
+     with `scripts/provision_minio.py` (updates the dedicated bucket user and
+     policy), restart affected services. Rotating
      `JWT_SECRET_KEY` invalidates all access tokens while refresh sessions
      survive (revoke sessions if a compromise is suspected).
    - **Incident:** inspect `/health/ready` check details, `docker compose logs

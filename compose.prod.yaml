@@ -171,6 +171,10 @@ services:
     build:
       context: ./apps/web
       dockerfile: Dockerfile
+      args:
+        # NEXT_PUBLIC_* values are inlined into the browser bundle at build
+        # time; must match GOOGLE_CLIENT_ID given to the API.
+        NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${NEXT_PUBLIC_GOOGLE_CLIENT_ID:?set NEXT_PUBLIC_GOOGLE_CLIENT_ID (same value as GOOGLE_CLIENT_ID)}
     image: docuflow-web:prod
     restart: unless-stopped
     depends_on:
@@ -179,6 +183,8 @@ services:
     environment:
       DOCUFLOW_API_URL: http://api:8000
       DOCUFLOW_PROXY_SECRET: ${DOCUFLOW_PROXY_SECRET:?set DOCUFLOW_PROXY_SECRET}
+      # Runtime copy for the server-side /api/health/google diagnostic.
+      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${NEXT_PUBLIC_GOOGLE_CLIENT_ID:?set NEXT_PUBLIC_GOOGLE_CLIENT_ID (same value as GOOGLE_CLIENT_ID)}
     expose:
       - "3000"
     healthcheck:

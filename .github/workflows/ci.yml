@@ -161,6 +161,7 @@ jobs:
       POSTGRES_APP_PASSWORD: ci-app-password
       JWT_SECRET_KEY: ci-jwt-secret
       GOOGLE_CLIENT_ID: ci.apps.googleusercontent.com
+      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ci.apps.googleusercontent.com
       S3_ACCESS_KEY: ci-access-key
       S3_SECRET_KEY: ci-secret-key
       DOCUFLOW_PROXY_SECRET: ci-proxy-secret

@@ -65,11 +65,16 @@ compose.yaml    Local PostgreSQL (pgvector), MinIO and Mailpit stack
 apps\api\.venv\Scripts\python.exe scripts\backup.py backup --keep 14
 apps\api\.venv\Scripts\python.exe scripts\backup.py restore-drill --backup backups\docuflow-backup-<timestamp>
 
+# Provision MinIO bucket + least-privilege API user (idempotent; local or --env-file .env.production)
+apps\api\.venv\Scripts\python.exe scripts\provision_minio.py
+
 # Smoke load test (health, stats, ask, upload with cleanup)
 apps\api\.venv\Scripts\python.exe scripts\load_test.py --session-file session.json --organization-id <org-id> --scenarios health,stats,ask,upload --upload-file fixture.pdf
 
 # Production-like stack (validated config; requires production secrets)
 docker compose --env-file .env.production -f compose.prod.yaml config --quiet
+docker compose --env-file .env.production -f compose.prod.yaml up -d db minio
+apps\api\.venv\Scripts\python.exe scripts\provision_minio.py --env-file .env.production
 docker compose --env-file .env.production -f compose.prod.yaml up -d --build
 ```
 

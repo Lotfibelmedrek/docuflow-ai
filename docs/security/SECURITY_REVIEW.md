@@ -78,7 +78,10 @@ production credentials, DNS or infrastructure not available locally.
 - `.dockerignore` files exclude `.env`, `.env.*`, tests, caches and backups
   from API/web build contexts.
 - `compose.prod.yaml` uses `${VAR:?error}` for required secrets; no default
-  database/JWT/MinIO credentials are baked into images.
+  database/JWT/MinIO credentials are baked into images. The web image receives
+  `NEXT_PUBLIC_GOOGLE_CLIENT_ID` as a required build arg (Next.js inlines
+  `NEXT_PUBLIC_*` at build time) and as a runtime env var for the server-side
+  Google diagnostic; it must equal the API's `GOOGLE_CLIENT_ID`.
 - `/health/metrics` is hidden (`404`) unless `METRICS_TOKEN` is configured and
   requires a constant-time comparison with `X-Metrics-Token` (`401` otherwise).
 - Error-report webhooks omit request bodies, query strings, cookies and
@@ -118,6 +121,21 @@ production credentials, DNS or infrastructure not available locally.
   (including default privileges for future tables). Verified locally: reads
   succeeded, `CREATE TABLE` was denied by schema permissions. Migrations use a
   separate owner role in compose.
+- `scripts/provision_minio.py` provisions the documents bucket and the
+  dedicated API user idempotently. Its policy is scoped to the bucket
+  (`ListBucket`/`GetBucketLocation` plus object get/put/delete/multipart);
+  it refuses to reuse MinIO root credentials as the API user and updates
+  existing users on rerun. Verified locally against a throw-away bucket/user:
+  allowed operations succeeded and bucket creation/other-bucket access were
+  denied.
+- `scripts/backup.py` resolves the PostgreSQL container from `--pg-container`,
+  `PG_CONTAINER`, or the single running compose `db` container (supports both
+  local `docuflow-postgres` and production `docuflow-prod-db-1`), reads the
+  split owner credentials in production and passes `S3_CA_BUNDLE` to boto3.
+  When the S3 endpoint is unreachable from the host (production compose
+  publishes no MinIO port), it mirrors/restores objects with `mc` inside the
+  auto-detected compose `minio` container; both modes were verified locally
+  including restore into a throw-away bucket.
 - API (uid 999) and web (uid 1001) images run as non-root, drop `ALL`
   capabilities and set `no-new-privileges`; Dockerfiles remove pip/npm from
   runtime stages and apply OS security updates. Smoke-tested containers
@@ -137,8 +155,8 @@ production credentials, DNS or infrastructure not available locally.
 - Backups: `scripts/backup.py` dumps PostgreSQL, mirrors objects and writes a
   manifest with checksums; `restore-drill` restores into a throw-away database
   and verifies table counts and Alembic revision. The drill was executed
-  successfully on 2026-12-19 (11 tables, revision `8f3a1c7d9b2e`, 105 rows,
-  3 objects).
+  successfully on 2026-12-19 (11 tables, revision `8f3a1c7d9b2e`, 3 objects,
+  both boto3 and MinIO-container object modes exercised locally).
 - Migration chain verified `upgrade head -> downgrade base -> upgrade head`
   and `alembic check` against an ephemeral database; CI repeats this sequence.
 
@@ -170,6 +188,7 @@ python -m pip_audit -r requirements.txt     -> No known vulnerabilities found
 npm audit --omit=dev --audit-level=high     -> found 0 vulnerabilities
 Trivy image scan (api, web)                 -> 0 HIGH/CRITICAL (ignore-unfixed)
 scripts/provision_db_roles.sql              -> role reads OK, CREATE denied
+scripts/provision_minio.py                  -> bucket/policy/user OK, least-privilege checks OK
 POSTGRES_SSL_MODE require / verify-full     -> ssl = true
 scripts/backup.py backup + restore-drill    -> drill PASSED
 scripts/load_test.py (health/stats/ask/upload) -> PASSED, 0 errors

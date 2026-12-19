@@ -19,6 +19,11 @@ COPY . .
 ARG DOCUFLOW_API_URL=http://127.0.0.1:8000
 ENV DOCUFLOW_API_URL=${DOCUFLOW_API_URL}
 
+# NEXT_PUBLIC_* values are inlined into the browser bundle at build time.
+# compose.prod.yaml passes the production Google client ID as a build arg.
+ARG NEXT_PUBLIC_GOOGLE_CLIENT_ID=""
+ENV NEXT_PUBLIC_GOOGLE_CLIENT_ID=${NEXT_PUBLIC_GOOGLE_CLIENT_ID}
+
 RUN npm run build
 
 
