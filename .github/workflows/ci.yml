@@ -26,6 +26,20 @@ jobs:
           --health-timeout 5s
           --health-retries 10
 
+      minio:
+        image: pgsty/silo:RELEASE.2026-09-16T00-00-00Z
+        env:
+          MINIO_ROOT_USER: ci_access_key
+          MINIO_ROOT_PASSWORD: ci_secret_key
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd "mc ready local"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+          --health-start-period 10s
+
     env:
       POSTGRES_USER: docuflow
       POSTGRES_PASSWORD: ci_password
@@ -34,6 +48,7 @@ jobs:
       POSTGRES_PORT: 5433
       JWT_SECRET_KEY: ci_only_jwt_secret_value
       GOOGLE_CLIENT_ID: ci-only.apps.googleusercontent.com
+      S3_ENDPOINT_URL: http://127.0.0.1:9000
       S3_ACCESS_KEY: ci_access_key
       S3_SECRET_KEY: ci_secret_key
       REQUIRE_EMAIL_VERIFICATION: "true"
