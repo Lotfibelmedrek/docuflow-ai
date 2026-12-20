@@ -176,5 +176,22 @@ class Settings(BaseSettings):
             return value.strip()
         return value
 
+    @field_validator("ai_api_key", "embedding_api_key", mode="before")
+    @classmethod
+    def _strip_ai_secret_whitespace(cls, value: object) -> object:
+        """Remove stray surrounding/newline whitespace from pasted API keys."""
+
+        if isinstance(value, str):
+            cleaned = "".join(value.split())
+            return cleaned or None
+        return value
+
+    @field_validator("ai_base_url", "ai_model", mode="before")
+    @classmethod
+    def _strip_ai_setting_whitespace(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
 
 settings = Settings()

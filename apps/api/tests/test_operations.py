@@ -464,6 +464,29 @@ class HealthAndReadinessTests(unittest.TestCase):
         self.assertEqual(sample.s3_bucket_name, "bucket")
         self.assertEqual(sample.s3_region, "region")
 
+    def test_ai_settings_trim_pasted_whitespace(self) -> None:
+        from app.core.config import Settings
+
+        sample = Settings(
+            postgres_user="u",
+            postgres_password="p",
+            postgres_db="d",
+            google_client_id="g",
+            jwt_secret_key="j",
+            s3_access_key="a",
+            s3_secret_key="s",
+            ai_api_key=" gsk-example\r\n",
+            ai_base_url=" https://api.groq.com/openai/v1 \n",
+            ai_model=" openai/gpt-oss-120b\n",
+        )
+        self.assertEqual(
+            sample.ai_api_key.get_secret_value(), "gsk-example"
+        )
+        self.assertEqual(
+            sample.ai_base_url, "https://api.groq.com/openai/v1"
+        )
+        self.assertEqual(sample.ai_model, "openai/gpt-oss-120b")
+
     def test_database_check_handles_connection_errors(self) -> None:
         from app.services.health import check_database
 

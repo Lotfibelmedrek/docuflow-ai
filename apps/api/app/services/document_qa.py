@@ -1,6 +1,7 @@
 import json
 import re
 import unicodedata
+import urllib.error
 import urllib.request
 import uuid
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
+from app.core.observability import request_logger
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.services.embeddings import (
@@ -729,9 +731,19 @@ async def ask_about_documents(
             )
             mode = "llm"
             model = settings.ai_model
-        except Exception:
+        except Exception as exc:
             # Any provider failure (network, auth, shape) falls back
             # to extractive passages rather than failing the request.
+            error_type = type(exc).__name__
+            if isinstance(exc, urllib.error.HTTPError):
+                error_type = f"HTTP{exc.code}"
+            request_logger.warning(
+                "assistant LLM call failed",
+                extra={
+                    "event": "assistant_llm_failed",
+                    "error_type": error_type,
+                },
+            )
             answer = None
             mode = "extractive"
 
