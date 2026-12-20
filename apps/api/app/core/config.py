@@ -155,5 +155,26 @@ class Settings(BaseSettings):
             return None
         return value
 
+    @field_validator("s3_access_key", "s3_secret_key", mode="before")
+    @classmethod
+    def _strip_s3_credential_whitespace(cls, value: object) -> object:
+        """Remove stray surrounding/newline whitespace from pasted keys."""
+
+        if isinstance(value, str):
+            return "".join(value.split())
+        return value
+
+    @field_validator(
+        "s3_endpoint_url",
+        "s3_bucket_name",
+        "s3_region",
+        mode="before",
+    )
+    @classmethod
+    def _strip_s3_setting_whitespace(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
 
 settings = Settings()

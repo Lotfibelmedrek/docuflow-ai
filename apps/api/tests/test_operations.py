@@ -443,6 +443,27 @@ class HealthAndReadinessTests(unittest.TestCase):
         self.assertIsNone(sample.error_report_webhook_url)
         self.assertIsNone(sample.s3_ca_bundle)
 
+    def test_s3_settings_trim_pasted_whitespace(self) -> None:
+        from app.core.config import Settings
+
+        sample = Settings(
+            postgres_user="u",
+            postgres_password="p",
+            postgres_db="d",
+            google_client_id="g",
+            jwt_secret_key="j",
+            s3_access_key=" key-id\n",
+            s3_secret_key=" secret-key\r\n",
+            s3_endpoint_url=" https://s3.example.test \n",
+            s3_bucket_name=" bucket\n",
+            s3_region=" region\r\n",
+        )
+        self.assertEqual(sample.s3_access_key, "key-id")
+        self.assertEqual(sample.s3_secret_key.get_secret_value(), "secret-key")
+        self.assertEqual(sample.s3_endpoint_url, "https://s3.example.test")
+        self.assertEqual(sample.s3_bucket_name, "bucket")
+        self.assertEqual(sample.s3_region, "region")
+
     def test_database_check_handles_connection_errors(self) -> None:
         from app.services.health import check_database
 
