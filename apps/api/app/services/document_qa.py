@@ -735,10 +735,28 @@ async def ask_about_documents(
             # Any provider failure (network, auth, shape) falls back
             # to extractive passages rather than failing the request.
             error_type = type(exc).__name__
-            if isinstance(exc, urllib.error.HTTPError):
-                error_type = f"HTTP{exc.code}"
+            detail = ""
+            try:
+                if isinstance(exc, urllib.error.HTTPError):
+                    error_type = f"HTTP{exc.code}"
+                    detail = exc.read().decode("utf-8", "replace")
+                else:
+                    detail = str(exc)
+            except Exception:
+                detail = ""
+            key = (
+                settings.ai_api_key.get_secret_value()
+                if settings.ai_api_key
+                else ""
+            )
+            if key:
+                detail = detail.replace(key, "***")
+            detail = " ".join(detail.split())[:300]
+            message = "assistant LLM call failed"
+            if detail:
+                message = f"{message}: {detail}"
             request_logger.warning(
-                "assistant LLM call failed",
+                message,
                 extra={
                     "event": "assistant_llm_failed",
                     "error_type": error_type,
