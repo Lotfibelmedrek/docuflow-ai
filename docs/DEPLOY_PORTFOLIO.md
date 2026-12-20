@@ -5,6 +5,18 @@ portfolio ou une soutenance. Ce n'est **pas** le déploiement de production
 24/7 : pour cela, utiliser `compose.prod.yaml` sur un VPS avec
 `docs/OPERATIONS.md`.
 
+## Instance déployée (démo portfolio)
+
+- **Frontend** : https://docuflow-aiproject.vercel.app
+- **API** : https://docuflow-api-ti2d.onrender.com
+- **Probes** : `/health/live` et `/health/ready`
+- **Base** : Neon Free (PostgreSQL + pgvector), région Europe
+- **Stockage** : Backblaze B2 Free (S3-compatible)
+- **Assistant IA** : Groq (API compatible OpenAI, `openai/gpt-oss-120b`)
+
+Les secrets restent uniquement dans les dashboards Vercel/Render et les
+fichiers locaux ignorés par Git.
+
 ## Architecture
 
 ```text
@@ -14,7 +26,8 @@ Vercel Hobby — apps/web (Next.js, routes BFF /api/*)
    ↓ HTTPS
 Render Free — apps/api (FastAPI + worker OCR/RAG intégré)
    ├── Neon Free — PostgreSQL + pgvector
-   └── Backblaze B2 — stockage compatible S3
+   ├── Backblaze B2 — stockage compatible S3
+   └── Groq API — génération de réponses (compatible OpenAI)
 ```
 
 - `compose.prod.yaml`, Caddy et MinIO ne sont pas utilisés dans ce mode.
