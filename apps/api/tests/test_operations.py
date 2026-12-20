@@ -3,8 +3,9 @@ import json
 import unittest
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
@@ -470,6 +471,40 @@ class HealthAndReadinessTests(unittest.TestCase):
                 client.call_args.kwargs["verify"],
                 "/etc/ssl/minio-ca.pem",
             )
+
+    def test_ensure_bucket_reraises_error_without_http_response(self) -> None:
+        from app.services import storage_service
+
+        class FakeStorageError(Exception):
+            response = None
+
+        client = SimpleNamespace(
+            head_bucket=MagicMock(side_effect=FakeStorageError("boom"))
+        )
+        with patch.object(
+            storage_service, "get_s3_client", return_value=client
+        ):
+            with self.assertRaises(FakeStorageError):
+                storage_service.ensure_bucket_exists()
+
+    def test_ensure_bucket_creates_missing_bucket(self) -> None:
+        from app.services import storage_service
+
+        not_found = ClientError(
+            {"ResponseMetadata": {"HTTPStatusCode": 404}},
+            "HeadBucket",
+        )
+        client = SimpleNamespace(
+            head_bucket=MagicMock(side_effect=not_found),
+            create_bucket=MagicMock(),
+        )
+        with patch.object(
+            storage_service, "get_s3_client", return_value=client
+        ):
+            self.assertTrue(storage_service.ensure_bucket_exists())
+        client.create_bucket.assert_called_once_with(
+            Bucket=settings.s3_bucket_name
+        )
 
 
 class MetricsEndpointTests(unittest.TestCase):

@@ -26,8 +26,15 @@ def ensure_bucket_exists():
     try:
         client.head_bucket(Bucket=settings.s3_bucket_name)
     except Exception as error:
-        response = getattr(error, "response", {})
-        status_code = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        # Some botocore errors (e.g. HTTPClientError/ReadTimeoutError) expose
+        # a ``response`` attribute that is None; treat that as "no HTTP
+        # response" instead of masking the real error with an AttributeError.
+        response = getattr(error, "response", None)
+        status_code = None
+        if isinstance(response, dict):
+            status_code = response.get("ResponseMetadata", {}).get(
+                "HTTPStatusCode"
+            )
 
         if status_code == 404:
             client.create_bucket(Bucket=settings.s3_bucket_name)
