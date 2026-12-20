@@ -71,6 +71,21 @@ async def check_redis(timeout_seconds: float = 1.0) -> dict:
                 pass
 
 
+def _safe_storage_error_message(exc: Exception) -> str:
+    """Return a short diagnostic message with configured secrets masked."""
+
+    message = str(exc)
+    for secret in (
+        settings.s3_access_key,
+        settings.s3_secret_key.get_secret_value(),
+        settings.postgres_password.get_secret_value(),
+        settings.jwt_secret_key.get_secret_value(),
+    ):
+        if secret:
+            message = message.replace(secret, "***")
+    return " ".join(message.split())[:200]
+
+
 async def check_storage() -> dict:
     timeout = max(0.5, settings.readiness_timeout_seconds)
 
@@ -83,9 +98,9 @@ async def check_storage() -> dict:
     except asyncio.TimeoutError:
         return {"status": "error", "detail": "Storage probe timed out"}
     except Exception as exc:
-        # Expose only a sanitized error code (never credentials, bucket, or
-        # endpoint) so readiness probes and logs can distinguish a bad key
-        # from a bad bucket/endpoint/network configuration.
+        # Expose only a sanitized error code/message (never credentials) so
+        # readiness probes and logs can distinguish a bad key from a bad
+        # bucket/endpoint/network configuration.
         if isinstance(exc, ClientError):
             raw_code = str(exc.response.get("Error", {}).get("Code") or "")
             code = raw_code if raw_code.isalnum() and len(raw_code) <= 64 else "ClientError"
@@ -96,14 +111,17 @@ async def check_storage() -> dict:
         else:
             code = type(exc).__name__
 
+        message = _safe_storage_error_message(exc)
         request_logger.warning(
             "storage readiness check failed",
+            exc_info=True,
             extra={"event": "storage_check_failed", "error_type": code},
         )
         return {
             "status": "error",
             "detail": "Storage unavailable",
             "error_code": code,
+            "error_message": message,
         }
 
 
