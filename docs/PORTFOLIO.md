@@ -75,9 +75,9 @@ ligne (Vercel + Render + Neon + Backblaze B2) avec authentification Google.
 
 ## Checklist démo / captures d'écran
 
-- [ ] Capture page de connexion (`docs/screenshots/login.png`)
-- [ ] Capture dashboard avec document traité (`docs/screenshots/dashboard.png`)
-- [ ] Capture assistant IA avec sources (`docs/screenshots/assistant.png`)
+- [x] Capture page de connexion (`docs/screenshots/login.png`)
+- [x] Capture dashboard avec document traité (`docs/screenshots/dashboard.png`)
+- [x] Capture assistant IA (`docs/screenshots/assistant.png`)
 - [ ] Préparer un PDF de démo < 4 Mo
 - [ ] Tester le parcours en navigation privée : connexion Google → upload →
       question à l'assistant

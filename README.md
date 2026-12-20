@@ -82,14 +82,17 @@ More detail: [ARCHITECTURE.md](ARCHITECTURE.md) and
 
 ## Screenshots
 
-Add portfolio screenshots under `docs/screenshots/` (login, dashboard with an
-uploaded document, assistant answer with sources) and reference them here:
+### Sign in
 
-```markdown
-![Login](docs/screenshots/login.png)
-![Dashboard](docs/screenshots/dashboard.png)
-![AI Assistant](docs/screenshots/assistant.png)
-```
+![DocuFlow AI sign-in page](docs/screenshots/login.png)
+
+### Dashboard
+
+![DocuFlow AI workspace dashboard with a processed document](docs/screenshots/dashboard.png)
+
+### AI Assistant
+
+![DocuFlow AI Assistant workspace](docs/screenshots/assistant.png)
 
 ## Repository layout
 
