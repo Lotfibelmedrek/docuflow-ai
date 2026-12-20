@@ -437,6 +437,7 @@ def _call_llm(question: str, sources: list[Source]) -> str:
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
+            "User-Agent": "DocuFlow-AI/0.2 (+https://github.com/Lotfibelmedrek/docuflow-ai)",
         },
         method="POST",
     )

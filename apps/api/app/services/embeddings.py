@@ -148,6 +148,7 @@ class RemoteEmbeddingProvider:
             headers={
                 "Authorization": f"Bearer {self.api_key}",
                 "Content-Type": "application/json",
+                "User-Agent": "DocuFlow-AI/0.2 (+https://github.com/Lotfibelmedrek/docuflow-ai)",
             },
             method="POST",
         )

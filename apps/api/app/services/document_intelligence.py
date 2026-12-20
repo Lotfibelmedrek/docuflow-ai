@@ -684,6 +684,7 @@ def _call_llm(filename: str, text: str) -> dict:
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
+            "User-Agent": "DocuFlow-AI/0.2 (+https://github.com/Lotfibelmedrek/docuflow-ai)",
         },
         method="POST",
     )
